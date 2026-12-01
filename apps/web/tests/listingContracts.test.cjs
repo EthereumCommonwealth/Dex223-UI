@@ -6,15 +6,22 @@ const path = require("node:path");
 const { test } = require("node:test");
 const ts = require("typescript");
 
-const file = path.resolve(__dirname, "../functions/listingContracts.ts");
-const mod = { exports: {} };
-new Function(
-  "module",
-  "exports",
-  ts.transpileModule(fs.readFileSync(file, "utf8"), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
-  }).outputText,
-)(mod, mod.exports);
+// listingContracts imports ./tokenTrust, so local "./" imports load the same way.
+function load(file) {
+  const mod = { exports: {} };
+  const localRequire = (spec) =>
+    spec.startsWith("./") ? load(path.join(path.dirname(file), `${spec.slice(2)}.ts`)) : require(spec);
+  new Function(
+    "module",
+    "exports",
+    "require",
+    ts.transpileModule(fs.readFileSync(file, "utf8"), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText,
+  )(mod, mod.exports, localRequire);
+  return mod.exports;
+}
+const mod = { exports: load(path.resolve(__dirname, "../functions/listingContracts.ts")) };
 const { orderListingContracts, normalizeListingName } = mod.exports;
 
 const CORE = { id: "0x6bb287ab1a02aa8bb43ed98d3bb1de824e062b35", name: "Dex223 Core Autolisting" };

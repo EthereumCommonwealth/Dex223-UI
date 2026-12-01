@@ -9,7 +9,7 @@
  *
  * Rules, evaluated in order (the first match wins):
  *   1. In the default list                                   -> Official     (high)
- *   2. Same name or symbol as a default-list token (norm())  -> Lookalike    (low)
+ *   2. Same name or symbol as a default-list token (lookalikeKey()) -> Lookalike (low)
  *   3. On the current Core autolisting                       -> Core listed  (high)
  *   4. Otherwise                                             -> Not verified (medium)
  *
@@ -70,20 +70,159 @@ const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000";
 /**
  * Characters a font draws as nothing: zero width space and joiners, word joiner, soft hyphen, BOM,
  * bidi controls, variation selectors, Hangul fillers, tag characters (Unicode
- * Default_Ignorable_Code_Point). "USDT" followed by U+200B is drawn as "USDT", so it must compare as
- * "USDT" (bounty #168, #169).
+ * Default_Ignorable_Code_Point), control characters, and U+2800 BRAILLE PATTERN BLANK (drawn blank
+ * but not default-ignorable). "USDT" followed by U+200B or U+2800 is drawn as "USDT", so it must
+ * compare as "USDT" (bounty #168, #169).
  */
-const INVISIBLE = /\p{Default_Ignorable_Code_Point}/gu;
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\p{Cc}\u2800]/gu;
+
+/**
+ * Letters of other scripts that are drawn like a Latin letter, mapped to that letter. Comparison
+ * only: displayed text is never changed. A reviewed subset of Unicode's confusables.txt for the
+ * scripts a fake token is likely to use (Cyrillic, Greek, Armenian) plus Latin letters NFKC does not
+ * fold (dotless i, small capitals, script g). Digits and letters are not folded into each other
+ * ("0" and "O" stay different), matching the trust design.
+ */
+const CONFUSABLES: Readonly<Record<string, string>> = {
+  // Cyrillic, capital
+  "\u0410": "A",
+  "\u0412": "B",
+  "\u0421": "C",
+  "\u0415": "E",
+  "\u041D": "H",
+  "\u0406": "I",
+  "\u04C0": "I",
+  "\u0408": "J",
+  "\u041A": "K",
+  "\u041C": "M",
+  "\u041E": "O",
+  "\u0420": "P",
+  "\u051A": "Q",
+  "\u0405": "S",
+  "\u0422": "T",
+  "\u0425": "X",
+  "\u0423": "Y",
+  "\u04AE": "Y",
+  "\u051C": "W",
+  // Cyrillic, small
+  "\u0430": "a",
+  "\u0432": "b",
+  "\u0441": "c",
+  "\u0501": "d",
+  "\u0435": "e",
+  "\u04BB": "h",
+  "\u043D": "h",
+  "\u0456": "i",
+  "\u0458": "j",
+  "\u043A": "k",
+  "\u04CF": "l",
+  "\u043C": "m",
+  "\u043E": "o",
+  "\u0440": "p",
+  "\u051B": "q",
+  "\u0455": "s",
+  "\u0442": "t",
+  "\u0445": "x",
+  "\u0443": "y",
+  "\u04AF": "y",
+  "\u051D": "w",
+  // Greek, capital
+  "\u0391": "A",
+  "\u0392": "B",
+  "\u0395": "E",
+  "\u0396": "Z",
+  "\u0397": "H",
+  "\u0399": "I",
+  "\u039A": "K",
+  "\u039C": "M",
+  "\u039D": "N",
+  "\u039F": "O",
+  "\u03A1": "P",
+  "\u03A4": "T",
+  "\u03A5": "Y",
+  "\u03A7": "X",
+  "\u03F9": "C",
+  "\u037F": "J",
+  // Greek, small
+  "\u03B1": "a",
+  "\u03B2": "b",
+  "\u03B9": "i",
+  "\u03BA": "k",
+  "\u03BD": "v",
+  "\u03BF": "o",
+  "\u03C1": "p",
+  "\u03C4": "t",
+  "\u03C5": "u",
+  "\u03C7": "x",
+  "\u03F2": "c",
+  "\u03B7": "n",
+  "\u03B6": "z",
+  "\u03BC": "m",
+  // Armenian
+  "\u0555": "O",
+  "\u0585": "o",
+  "\u054D": "U",
+  "\u057D": "u",
+  "\u053C": "L",
+  "\u0570": "h",
+  "\u0578": "n",
+  "\u0566": "q",
+  "\u0581": "g",
+  // Latin letters NFKC keeps
+  "\u0131": "i",
+  "\u0237": "j",
+  "\u0251": "a",
+  "\u0261": "g",
+  "\u1D00": "a",
+  "\u0299": "b",
+  "\u1D04": "c",
+  "\u1D05": "d",
+  "\u1D07": "e",
+  "\u029C": "h",
+  "\u026A": "i",
+  "\u1D0A": "j",
+  "\u1D0B": "k",
+  "\u029F": "l",
+  "\u1D0D": "m",
+  "\u0274": "n",
+  "\u1D0F": "o",
+  "\u1D18": "p",
+  "\u0280": "r",
+  "\uA731": "s",
+  "\u1D1B": "t",
+  "\u1D1C": "u",
+  "\u1D20": "v",
+  "\u1D21": "w",
+  "\u028F": "y",
+  "\u1D22": "z",
+};
+
+/** Each character replaced by the Latin letter it is drawn like, if it is a known confusable. */
+export function toLatinSkeleton(value: string): string {
+  let out = "";
+  for (const ch of value) out += CONFUSABLES[ch] ?? ch;
+  return out;
+}
 
 /**
  * Compare names and symbols: Unicode NFKC, invisible characters removed, trimmed, inner spaces
- * collapsed, lowercase. Letters of other scripts that look Latin (Cyrillic "Т", Greek "Τ") are not
- * folded here; that needs the Unicode confusables table.
+ * collapsed, lowercase.
  */
 export function normalizeTokenText(value: string | null | undefined): string {
   if (!value) return "";
   // NFKC first: it maps some characters (halfwidth Hangul filler U+FFA0) to invisible ones.
   return value.normalize("NFKC").replace(INVISIBLE, "").trim().replace(/\s+/g, " ").toLowerCase();
+}
+
+/**
+ * The key two names or symbols are compared by to find a Lookalike: normalizeTokenText, letters of
+ * other scripts folded to the Latin letter they look like (before and after lowercasing, so both
+ * cases of a confusable fold), and no white space at all, since a narrow space (U+200A) inside
+ * "US DT" is drawn almost like "USDT".
+ */
+export function lookalikeKey(value: string | null | undefined): string {
+  const text = value ? value.normalize("NFKC").replace(INVISIBLE, "") : "";
+  return toLatinSkeleton(toLatinSkeleton(text).toLowerCase()).replace(/\s+/g, "");
 }
 
 function addressKeys(token: TrustTokenLike): string[] {
@@ -140,15 +279,15 @@ export function findLookalikeOf<T extends TrustTokenLike>(
   defaultList: TrustListLike<T> | undefined,
 ): { official: T; match: LookalikeMatch } | undefined {
   if (!defaultList) return undefined;
-  const name = normalizeTokenText(token.name);
-  const symbol = normalizeTokenText(token.symbol);
+  const name = lookalikeKey(token.name);
+  const symbol = lookalikeKey(token.symbol);
   if (!name && !symbol) return undefined;
 
   let best: { official: T; match: LookalikeMatch } | undefined;
   for (const entry of defaultList.list.tokens) {
     if (isSameToken(entry, token)) continue;
-    const sameName = !!name && normalizeTokenText(entry.name) === name;
-    const sameSymbol = !!symbol && normalizeTokenText(entry.symbol) === symbol;
+    const sameName = !!name && lookalikeKey(entry.name) === name;
+    const sameSymbol = !!symbol && lookalikeKey(entry.symbol) === symbol;
     if (sameName && sameSymbol) return { official: entry, match: "name_and_symbol" };
     if (!best && (sameName || sameSymbol)) {
       best = { official: entry, match: sameName ? "name" : "symbol" };
