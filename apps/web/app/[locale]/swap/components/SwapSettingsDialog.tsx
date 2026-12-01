@@ -94,7 +94,8 @@ function SettingsInput({
       allowedDecimalSeparators={[","]}
       isAllowed={(values) => {
         const { floatValue } = values;
-        if (values.value === "00" || values.value === "0.0") {
+        // "0.0" must stay typeable on the way to 0.05; a zero value gets its own error below.
+        if (values.value === "00") {
           return false;
         }
 
@@ -102,7 +103,9 @@ function SettingsInput({
           return true;
         }
 
-        return typeof floatValue !== "undefined" && floatValue < 99;
+        // Accept anything up to 999 so an out-of-range value stays visible and gets the
+        // "cannot exceed 50%" error below, instead of the keystroke being dropped (bounty #123).
+        return typeof floatValue !== "undefined" && floatValue < 1000;
       }}
       allowNegative={false}
       {...props}
@@ -328,6 +331,11 @@ function SwapSettingsDialogContent({
       {+customSlippage > 50 && slippageType === SlippageType.CUSTOM && (
         <div className="mt-3">
           <Alert type="error" text={t("slippage_max")} />
+        </div>
+      )}
+      {customSlippage !== "" && !+customSlippage && slippageType === SlippageType.CUSTOM && (
+        <div className="mt-3">
+          <Alert type="error" text={t("slippage_zero")} />
         </div>
       )}
       {+customSlippage < 0.05 &&
