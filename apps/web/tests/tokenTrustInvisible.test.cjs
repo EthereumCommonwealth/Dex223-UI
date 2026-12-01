@@ -1,6 +1,6 @@
 // Invisible characters in token names and symbols (bounty #168, #169): "USDT" followed by a zero
 // width space is drawn as "USDT", so it is a Lookalike like an exact copy, also with a Core listing.
-// Letters of other scripts that look Latin are a separate follow-up (Unicode confusables).
+// Letters of other scripts that look Latin are in tokenTrustHomoglyph.test.cjs.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -10,13 +10,16 @@ const ts = require("typescript");
 function load(name) {
   const file = path.resolve(__dirname, `../functions/${name}.ts`);
   const mod = { exports: {} };
+  // listingContracts imports ./tokenTrust.
+  const localRequire = (spec) => (spec.startsWith("./") ? load(spec.slice(2)) : require(spec));
   new Function(
     "module",
     "exports",
+    "require",
     ts.transpileModule(fs.readFileSync(file, "utf8"), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
     }).outputText,
-  )(mod, mod.exports);
+  )(mod, mod.exports, localRequire);
   return mod.exports;
 }
 const { getTokenTrust, normalizeTokenText, swapNeedsAcknowledgement } = load("tokenTrust");
