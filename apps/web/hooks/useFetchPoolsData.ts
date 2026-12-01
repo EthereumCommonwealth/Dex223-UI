@@ -12,20 +12,19 @@ import { ZERO_ADDRESS } from "@/hooks/useCollectFees";
 import { FeeAmount } from "@/sdk_bi/constants";
 import { Currency } from "@/sdk_bi/entities/currency";
 import { Pool } from "@/sdk_bi/entities/pool";
-import { Tick } from "@/sdk_bi/entities/tick";
 
+// No nested `ticks` here. Quotes come from each pool's own quoteSwap on-chain, so nothing in the
+// app walks the tick list. The subgraph returns at most 100 nested rows by default, and burned
+// ticks stay stored with zero liquidityNet, so a busy pool's list comes back incomplete; an
+// incomplete list fails the ZERO_NET check in TickList and the pool would read as INVALID
+// (bounty #177).
 const POOL_QUERY = gql`
-  query PoolsTicks($addresses: [ID!]) {
+  query PoolsState($addresses: [ID!]) {
     pools(where: { id_in: $addresses }) {
       id
       liquidity
       tick
       sqrtPrice
-      ticks {
-        tickIdx
-        liquidityGross
-        liquidityNet
-      }
     }
   }
 `;
@@ -84,8 +83,6 @@ export const useFetchPoolData = (chainId: number) => {
         if (address === ZERO_ADDRESS) {
           return null;
         }
-        // Step 1: Query GraphQL for ticks
-        console.log(address);
         const queryResult = await triggerQuery({
           variables: { addresses: [address.toLowerCase()] },
         });
@@ -97,42 +94,36 @@ export const useFetchPoolData = (chainId: number) => {
         }
 
         const poolGqlData = queryResult.data?.pools?.[0];
-        console.log("gqldata:", poolGqlData);
         if (!poolGqlData) {
           // Not in the subgraph, which can lag behind the chain. The chain has the final word.
           return await readPoolOnChain(address, token0, token1, tier);
         }
 
-        const ticks = poolGqlData.ticks
-          .map(
-            (_tick: any) =>
-              new Tick({
-                index: _tick.tickIdx,
-                liquidityGross: _tick.liquidityGross,
-                liquidityNet: _tick.liquidityNet,
-              }),
-          )
-          .sort((a: Tick, b: Tick) => a.index - b.index);
+        let pool: Pool | null;
+        try {
+          const sqrtPriceX96 = BigInt(poolGqlData.sqrtPrice);
+          if (!sqrtPriceX96) {
+            return null;
+          }
 
-        const liquidity = BigInt(poolGqlData.liquidity);
-
-        const sqrtPriceX96 = BigInt(poolGqlData.sqrtPrice);
-
-        const tick = +poolGqlData.tick;
-
-        if (!sqrtPriceX96 || sqrtPriceX96 === BigInt(0)) {
-          return null;
+          // Built without ticks, like readPoolOnChain (see POOL_QUERY).
+          pool = new Pool(
+            token0,
+            token1,
+            tier,
+            sqrtPriceX96.toString(),
+            BigInt(poolGqlData.liquidity).toString(),
+            Number(poolGqlData.tick),
+            [],
+          );
+        } catch (subgraphErr) {
+          // Subgraph data the SDK refuses must not mark an existing pool INVALID, which would drop
+          // it from routing. Read the pool from the chain instead.
+          console.error("Subgraph pool data rejected, reading the pool on-chain:", subgraphErr);
+          pool = await readPoolOnChain(address, token0, token1, tier);
         }
 
-        return new Pool(
-          token0,
-          token1,
-          tier,
-          sqrtPriceX96.toString(),
-          liquidity.toString(),
-          tick,
-          ticks,
-        );
+        return pool;
       } catch (err: any) {
         console.error("Error fetching pool data:", err);
         throw new Error(err.message || "Unknown error");
