@@ -1,28 +1,29 @@
-import { toLatinSkeleton } from "./tokenTrust";
+import { foldConfusables } from "./tokenTrust";
 
 type NamedListing = { id: string; name: string };
 
-function reduceListingName(name: string): string {
-  return toLatinSkeleton(toLatinSkeleton(name).toLowerCase()).replace(/[^a-z0-9]/g, "");
-}
-
 /**
- * A listing contract name compared without case, spaces or punctuation ("Auto-listing" = "Autolisting").
- * NFKC first, so fullwidth letters ("Ｄｅｘ２２３") count as the letters they are drawn as instead of
- * being deleted, and letters of other scripts that are drawn like Latin ones (Cyrillic "о", Greek
- * "Ο") count as those Latin letters (bounty #168, #169).
+ * A listing contract name compared without case, spaces, punctuation or accents ("Auto-listing" =
+ * "Autolisting"), with every character a font draws like a Latin letter folded to that letter, the
+ * same way token names are compared (foldConfusables: Cyrillic "о", Greek "Ο", Cherokee, Coptic,
+ * "rn" for "m"). Compatibility forms count as the letters they are drawn as, so fullwidth
+ * "Ｄｅｘ２２３" is "dex223" (bounty #168, #169).
  */
 export function normalizeListingName(name: string): string {
-  return reduceListingName(name.normalize("NFKC"));
+  return foldConfusables(name).replace(/[^a-z0-9]/g, "");
 }
 
 /**
- * Every key a listing name is reserved under: with NFKC and without it. NFKC spells some symbols out
- * as letters ("™" becomes "TM"), so "Dex223 Core Autolisting™" reduces to "...autolistingtm" with
- * NFKC and to "...autolisting" without it. A name is an official one if either key matches.
+ * Every key a listing name is reserved under: with compatibility folding and without it. Folding
+ * spells some symbols out as letters ("™" becomes "TM"), so "Dex223 Core Autolisting™" reduces to
+ * "...autolistingtm" with it and to "...autolisting" without. A name is an official one if either
+ * key matches.
  */
 export function listingNameKeys(name: string): string[] {
-  const keys = [normalizeListingName(name), reduceListingName(name)];
+  const keys = [
+    normalizeListingName(name),
+    foldConfusables(name, { compatibility: false }).replace(/[^a-z0-9]/g, ""),
+  ];
   return keys.filter((key, i) => key && keys.indexOf(key) === i);
 }
 
