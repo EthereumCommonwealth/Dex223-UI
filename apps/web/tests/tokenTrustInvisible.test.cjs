@@ -117,8 +117,8 @@ test("listing names: invisible characters and fullwidth letters do not hide an i
   const fullwidth = { id: addr(2), name: "Ｄｅｘ２２３ Core Autolisting" };
   const thirdParty = { id: addr(3), name: "Community Gaming List" };
 
-  assert.equal(normalizeListingName(zeroWidth.name), "dex223coreautolisting");
-  assert.equal(normalizeListingName(fullwidth.name), "dex223coreautolisting");
+  assert.equal(normalizeListingName(zeroWidth.name), normalizeListingName("Dex223 Core Autolisting"));
+  assert.equal(normalizeListingName(fullwidth.name), normalizeListingName("Dex223 Core Autolisting"));
 
   const shown = orderListingContracts(
     [CORE_LISTING.id],

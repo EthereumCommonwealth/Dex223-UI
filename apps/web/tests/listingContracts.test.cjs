@@ -45,8 +45,14 @@ const thirdParty = {
 };
 
 test("names compare without case, spaces or punctuation", () => {
-  assert.equal(normalizeListingName("Dex223 Free Auto-listing"), "dex223freeautolisting");
-  assert.equal(normalizeListingName(" DEX223 core AUTO listing"), "dex223coreautolisting");
+  assert.equal(
+    normalizeListingName("Dex223 Free Auto-listing"),
+    normalizeListingName("Dex223 Free Autolisting"),
+  );
+  assert.equal(
+    normalizeListingName(" DEX223 core AUTO listing"),
+    normalizeListingName("Dex223 Core Autolisting"),
+  );
 });
 
 test("the official lists come first, core then free, whatever their addresses", () => {

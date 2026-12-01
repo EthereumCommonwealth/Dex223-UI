@@ -108,9 +108,9 @@ test("listing names: homoglyphs, U+2800 and a trademark sign do not hide an impo
   const trademark = { id: addr(4), name: "Dex223 Core Autolisting™" };
   const thirdParty = { id: addr(5), name: "Community Gaming List" };
 
-  assert.equal(normalizeListingName(cyrillic.name), "dex223coreautolisting");
-  assert.equal(normalizeListingName(greek.name), "dex223coreautolisting");
-  assert.ok(listingNameKeys(trademark.name).includes("dex223coreautolisting"));
+  assert.equal(normalizeListingName(cyrillic.name), normalizeListingName(CORE_LISTING.name));
+  assert.equal(normalizeListingName(greek.name), normalizeListingName(CORE_LISTING.name));
+  assert.ok(listingNameKeys(trademark.name).includes(normalizeListingName(CORE_LISTING.name)));
 
   const shown = orderListingContracts(
     [CORE_LISTING.id],
@@ -121,4 +121,108 @@ test("listing names: homoglyphs, U+2800 and a trademark sign do not hide an impo
     shown.map((listing) => listing.id),
     [CORE_LISTING.id, thirdParty.id],
   );
+});
+
+// Full Unicode confusables (UTS #39), multi-letter look-alikes and search (#168, #169 follow-up).
+const { filterTokens } = load("searchTokens");
+const { sortByTrust, lookalikeGroups } = load("tokenTrustSearch");
+
+const OM = token(10, "Mantra", "Om");
+const MNT = token(11, "Mantle", "MNT");
+const WETH = token(12, "Wrapped Ether", "WETH");
+const LINK = token(13, "Chainlink", "LINK");
+const wideDefault = () => list(`default-${CHAIN}`, [D223, USDC, USDT, OM, MNT, WETH, LINK]);
+
+// [name, symbol, official it copies]. The symbol or the name is changed, never both, so each case
+// shows one way a copy can pass for the official token.
+const MORE_COPIES = {
+  "Cherokee symbol (UᏚᎠᎢ)": ["Tether USD", "UᏚᎠᎢ", USDT],
+  "Cherokee name (ᎢᎬᎢᎻᎬᏒ USD)": ["ᎢᎬᎢᎻᎬᏒ USD", "TTH", USDT],
+  "Coptic name (Dex223 ⲦⲞⲔen)": ["Dex223 ⲦⲞⲔen", "DXT", D223],
+  "rn drawn like m (Orn)": ["Mantra", "Orn", OM],
+  "rn drawn like m (rnNT)": ["Mantle", "rnNT", MNT],
+  "vv drawn like w (VVETH)": ["Wrapped Ether", "VVETH", WETH],
+  "cl drawn like d (USclC)": ["USD Coin", "USclC", USDC],
+  "cl drawn like d (cl223)": ["Dex223 Token", "cl223", D223],
+  "dot below (USDṬ)": ["Tether USD", "USDṬ", USDT],
+  "lowercase copy (link)": ["Chainlink", "link", LINK],
+  "Ukrainian i and script l (ℓіnk)": ["Chainlink", "ℓіnk", LINK],
+};
+
+for (const [label, [name, symbol, official]] of Object.entries(MORE_COPIES)) {
+  test(`${label}: a Lookalike of ${official.symbol}, also with a Core listing`, () => {
+    const copy = token(300, name, symbol);
+    const free = trust(copy, [wideDefault()]);
+    assert.equal(free.reason, "lookalike", label);
+    assert.equal(free.official.address0, official.address0, label);
+
+    const core = trust(copy, [wideDefault(), coreList([copy])]);
+    assert.equal(core.reason, "lookalike", label);
+    assert.equal(swapNeedsAcknowledgement(core), true);
+  });
+}
+
+test("official tokens never become lookalikes of each other", () => {
+  const officials = wideDefault().list.tokens;
+  for (const a of officials) {
+    assert.equal(trust(a, [wideDefault()]).reason, "official", a.symbol);
+    for (const b of officials) {
+      if (a === b) continue;
+      for (const x of [a.name, a.symbol]) {
+        for (const y of [b.name, b.symbol]) {
+          assert.notEqual(lookalikeKey(x), lookalikeKey(y), `${x} vs ${y}`);
+        }
+      }
+    }
+  }
+});
+
+test("real tokens in Cherokee, Coptic and other scripts that copy nothing are not Lookalikes", () => {
+  for (const [name, symbol] of [
+    ["ᏣᎳᎩ", "ᏣᎳᎩ"], // "Tsalagi", Cherokee
+    ["ⲘⲈⲦⲢⲈⲘⲚⲔⲎⲘⲈ", "ⲔⲎⲘⲈ"], // Coptic
+    ["Рубль", "РУБ"],
+    ["Mint Token", "MINT"], // has "m", "in", "nt", but copies no official name or symbol
+    ["Weld", "WELD"],
+  ]) {
+    const t = token(400, name, symbol);
+    assert.equal(trust(t, [wideDefault()]).reason, "unverified", name);
+  }
+});
+
+test("search for an official symbol also lists its look-alike copies, last and with a warning", () => {
+  const withTrust = (t, lists) => ({ ...t, isToken: true, isNative: false, trust: trust(t, lists) });
+  const copy = token(500, "Tether USD", "UᏚᎠᎢ");
+  const cyrillic = token(501, "Tether USD", "UЅDТ");
+  const lists = [defaultList()];
+  const tokens = [copy, USDC, cyrillic, USDT, D223].map((t) => withTrust(t, lists));
+
+  const found = filterTokens("USDT", tokens);
+  // The genuine prefix match first, then the copies that match once look-alikes are folded.
+  assert.deepEqual(
+    found.map((t) => t.symbol),
+    ["USDT", "UᏚᎠᎢ", "UЅDТ"],
+  );
+
+  const shown = sortByTrust(found);
+  assert.equal(shown[0].symbol, "USDT");
+  assert.deepEqual(
+    shown.slice(1).map((t) => t.trust.reason),
+    ["lookalike", "lookalike"],
+  );
+  assert.deepEqual(
+    lookalikeGroups(shown).map((g) => [g.official.symbol, g.count]),
+    [["USDT", 3]],
+  );
+
+  // Genuine matches keep their order and come first. "USD" matches every row by its name ("Tether
+  // USD", "USD Coin"), so the order is the input order; a copy whose name and symbol only match once
+  // folded comes after them.
+  const nameless = withTrust(token(502, "Tеthеr", "UЅD"), lists);
+  assert.deepEqual(
+    filterTokens("USD", [nameless, ...tokens]).map((t) => t.symbol),
+    ["UᏚᎠᎢ", "USDC", "UЅDТ", "USDT", "UЅD"],
+  );
+  // A search that folds to nothing adds nothing.
+  assert.deepEqual(filterTokens("⠀", tokens), []);
 });
