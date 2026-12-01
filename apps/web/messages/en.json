@@ -499,6 +499,7 @@
     "approve_amount_tooltip": "To swap an ERC-20 token, give the DEX contract permission to withdraw your tokens. Every DEX requires this. You set how many tokens the contract may transfer for you. This amount does not expire.",
     "slippage_above_one": "Slippage tolerance above 1% could result in an unfavorable exchange rate. Use the auto setting unless you know what you are doing.",
     "slippage_max": "Max slippage cannot exceed 50%",
+    "slippage_zero": "Slippage must be greater than 0%",
     "slippage_low": "Slippage below 0.05% may result in a failed transaction",
     "eip7702_title": "This wallet can't receive the ERC-223 version",
     "eip7702_warning": "Your wallet account is a smart account (EIP-7702), for example a MetaMask smart account. Smart accounts can hold and send ERC-223 tokens, including the ones you already have, but can't receive new ones. Nothing has been sent and your funds are safe.",
