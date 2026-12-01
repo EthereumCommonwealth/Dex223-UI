@@ -1,16 +1,29 @@
+import { toLatinSkeleton } from "./tokenTrust";
+
 type NamedListing = { id: string; name: string };
+
+function reduceListingName(name: string): string {
+  return toLatinSkeleton(toLatinSkeleton(name).toLowerCase()).replace(/[^a-z0-9]/g, "");
+}
 
 /**
  * A listing contract name compared without case, spaces or punctuation ("Auto-listing" = "Autolisting").
  * NFKC first, so fullwidth letters ("Ｄｅｘ２２３") count as the letters they are drawn as instead of
- * being deleted. Invisible characters are deleted with the punctuation. Letters of other scripts
- * that look Latin are still deleted, not folded; that needs the Unicode confusables table.
+ * being deleted, and letters of other scripts that are drawn like Latin ones (Cyrillic "о", Greek
+ * "Ο") count as those Latin letters (bounty #168, #169).
  */
 export function normalizeListingName(name: string): string {
-  return name
-    .normalize("NFKC")
-    .toLowerCase()
-    .replace(/[^a-z0-9]/g, "");
+  return reduceListingName(name.normalize("NFKC"));
+}
+
+/**
+ * Every key a listing name is reserved under: with NFKC and without it. NFKC spells some symbols out
+ * as letters ("™" becomes "TM"), so "Dex223 Core Autolisting™" reduces to "...autolistingtm" with
+ * NFKC and to "...autolisting" without it. A name is an official one if either key matches.
+ */
+export function listingNameKeys(name: string): string[] {
+  const keys = [normalizeListingName(name), reduceListingName(name)];
+  return keys.filter((key, i) => key && keys.indexOf(key) === i);
 }
 
 /**
@@ -34,13 +47,13 @@ export function orderListingContracts<T extends NamedListing>(
     .map((id) => official.find((listing) => listing.id.toLowerCase() === id))
     .filter((listing): listing is T => Boolean(listing));
   const officialNames = new Set(
-    [...reservedNames, ...officialSorted.map((listing) => listing.name)].map(normalizeListingName),
+    [...reservedNames, ...officialSorted.map((listing) => listing.name)].flatMap(listingNameKeys),
   );
 
   const rest = others.filter(
     (listing) =>
       !ids.includes(listing.id.toLowerCase()) &&
-      !officialNames.has(normalizeListingName(listing.name)),
+      !listingNameKeys(listing.name).some((key) => officialNames.has(key)),
   );
   return [...officialSorted, ...rest];
 }
