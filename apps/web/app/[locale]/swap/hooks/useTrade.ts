@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { encodePacked, parseUnits } from "viem";
+import { encodePacked } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
 import { useMarginSwapAmountsStore } from "@/app/[locale]/margin-swap/stores/useMarginSwapAmountsStore";
@@ -10,6 +10,7 @@ import { useSwapTokensStore } from "@/app/[locale]/swap/stores/useSwapTokensStor
 import { TradeError, useSwapTradeStore } from "@/app/[locale]/swap/stores/useSwapTradeStore";
 import { EXPERIMENTAL_POOL_ABI } from "@/config/abis/pool_experimental";
 import { IIFE } from "@/functions/iife";
+import { safeParseUnits } from "@/functions/safeParseUnits";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
 import { useDebounce } from "@/hooks/useDebounce";
 import { PoolsResult, PoolState, useStorePools } from "@/hooks/usePools";
@@ -160,7 +161,7 @@ export function useTradeComputation() {
             args: [
               ZERO_ADDRESS,
               zeroForOne,
-              parseUnits(debounced, tokenA.decimals),
+              safeParseUnits(debounced, tokenA.decimals),
               sqrtLimit,
               false,
               encodePacked(
@@ -200,7 +201,7 @@ export function useTradeComputation() {
         route: new Route([best.pool], tokenA, tokenB),
         inputAmount: CurrencyAmount.fromRawAmount(
           tokenA,
-          parseUnits(debounced, tokenA.decimals).toString(),
+          safeParseUnits(debounced, tokenA.decimals).toString(),
         ),
         outputAmount: CurrencyAmount.fromRawAmount(tokenB, best.output),
         tradeType: TradeType.EXACT_INPUT,
@@ -332,7 +333,7 @@ export function useMarginTradeComputation() {
             args: [
               address,
               zeroForOne,
-              parseUnits(debounced, tokenA.decimals),
+              safeParseUnits(debounced, tokenA.decimals),
               sqrtLimit,
               false,
               encodePacked(
@@ -371,7 +372,7 @@ export function useMarginTradeComputation() {
         route: new Route([best.pool], tokenA, tokenB),
         inputAmount: CurrencyAmount.fromRawAmount(
           tokenA,
-          parseUnits(debounced, tokenA.decimals).toString(),
+          safeParseUnits(debounced, tokenA.decimals).toString(),
         ),
         outputAmount: CurrencyAmount.fromRawAmount(tokenB, best.output),
         tradeType: TradeType.EXACT_INPUT,
