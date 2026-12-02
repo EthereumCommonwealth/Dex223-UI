@@ -3,7 +3,6 @@ import { Address, formatUnits, getAbiItem } from "viem";
 import { useAccount, usePublicClient, useWalletClient } from "wagmi";
 
 import { useRefreshDepositsDataStore } from "@/app/[locale]/portfolio/components/stores/useRefreshTableStore";
-import { ERC20_ABI } from "@/config/abis/erc20";
 import { NONFUNGIBLE_POSITION_MANAGER_ABI } from "@/config/abis/nonfungiblePositionManager";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { IIFE } from "@/functions/iife";
@@ -119,7 +118,7 @@ export function useRemoveLiquidityEstimatedGas() {
 }
 
 export default function useRemoveLiquidity() {
-  const { tokenA, tokenB } = useRemoveLiquidityStore();
+  const { tokenA, tokenB, position } = useRemoveLiquidityStore();
   const { setStatus, setHash } = useRemoveLiquidityStatusStore();
   const { setRefreshDepositsTrigger } = useRefreshDepositsDataStore();
   const { address: accountAddress } = useAccount();
@@ -171,6 +170,11 @@ export default function useRemoveLiquidity() {
 
       const nonce = transaction.nonce;
 
+      const tokenAIsToken0 =
+        position ? tokenA.wrapped.equals(position.pool.token0.wrapped) : true;
+      const currency0 = tokenAIsToken0 ? tokenA : tokenB;
+      const currency1 = tokenAIsToken0 ? tokenB : tokenA;
+
       addRecentTransaction(
         {
           hash,
@@ -182,16 +186,21 @@ export default function useRemoveLiquidity() {
           },
           params: {
             ...stringifyObject(params),
-            abi: [getAbiItem({ name: "approve", abi: ERC20_ABI })],
+            abi: [
+              getAbiItem({
+                name: "decreaseLiquidity",
+                abi: NONFUNGIBLE_POSITION_MANAGER_ABI,
+              }),
+            ],
           },
           title: {
-            symbol0: tokenA.symbol!,
-            symbol1: tokenB.symbol!,
+            symbol0: currency0.symbol!,
+            symbol1: currency1.symbol!,
             template: RecentTransactionTitleTemplate.REMOVE,
-            amount0: formatUnits(BigInt(minimumAmounts.amount0.toString()), tokenA.decimals),
-            amount1: formatUnits(BigInt(minimumAmounts.amount1.toString()), tokenB.decimals),
-            logoURI0: tokenA.logoURI || "",
-            logoURI1: tokenB.logoURI || "",
+            amount0: formatUnits(BigInt(minimumAmounts.amount0.toString()), currency0.decimals),
+            amount1: formatUnits(BigInt(minimumAmounts.amount1.toString()), currency1.decimals),
+            logoURI0: currency0.logoURI || "",
+            logoURI1: currency1.logoURI || "",
           },
         },
         accountAddress,
@@ -223,6 +232,7 @@ export default function useRemoveLiquidity() {
     accountAddress,
     tokenA,
     tokenB,
+    position,
     chainId,
     removeLiquidityParams,
     setStatus,
