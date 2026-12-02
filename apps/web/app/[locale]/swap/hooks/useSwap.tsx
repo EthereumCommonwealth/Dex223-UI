@@ -6,7 +6,6 @@ import {
   encodeFunctionData,
   encodePacked,
   getAbiItem,
-  parseUnits,
 } from "viem";
 import { useAccount, usePublicClient, useWalletClient } from "wagmi";
 
@@ -33,6 +32,7 @@ import { getGasSettings } from "@/functions/gasSettings";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { IIFE } from "@/functions/iife";
 import { withRefundETH } from "@/functions/refundETH";
+import { safeParseUnits } from "@/functions/safeParseUnits";
 import { slippageToPercent } from "@/functions/slippageToPercent";
 import { useStoreAllowance } from "@/hooks/useAllowance";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
@@ -135,7 +135,7 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
       fee: trade?.swaps[0].route.pools[0].fee || FeeAmount.MEDIUM,
       recipient: address as Address,
       deadline,
-      amountIn: parseUnits(typedValue, tokenA.decimals),
+      amountIn: safeParseUnits(typedValue, tokenA.decimals),
       amountOutMinimum: minimumAmountOut,
       sqrtPriceLimitX96: sqrtPriceLimitX96,
       prefer223Out: tokenBStandard === Standard.ERC223,
@@ -149,11 +149,11 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
           functionName: "transfer" as "transfer",
           args: [
             CONVERTER_ADDRESS[chainId as DexChainId],
-            parseUnits(typedValue, tokenA.decimals),
+            safeParseUnits(typedValue, tokenA.decimals),
             encodeFunctionData({
               abi: TOKEN_CONVERTER_ABI,
               functionName: "convertERC20" as "convertERC20",
-              args: [tokenA.wrapped.address0, parseUnits(typedValue, tokenA.decimals)],
+              args: [tokenA.wrapped.address0(typedValue, tokenA.decimals)],
             }),
           ],
         };
@@ -164,7 +164,7 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
           address: CONVERTER_ADDRESS[chainId as DexChainId],
           abi: TOKEN_CONVERTER_ABI,
           functionName: "convertERC20" as "convertERC20",
-          args: [tokenA.wrapped.address0, parseUnits(typedValue, tokenA.decimals)],
+          args: [tokenA.wrapped.address0(typedValue, tokenA.decimals)],
         };
       }
     }
@@ -190,7 +190,7 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
             }),
           ]),
         ],
-        value: parseUnits(typedValue, tokenA.decimals),
+        value: safeParseUnits(typedValue, tokenA.decimals),
       };
     }
 
@@ -215,7 +215,7 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
               deadline,
               recipient: ROUTER_ADDRESS[chainId],
               amountOutMinimum: minimumAmountOut,
-              amountIn: parseUnits(typedValue, tokenA.decimals),
+              amountIn: safeParseUnits(typedValue, tokenA.decimals),
               prefer223Out: false,
             },
           ],
@@ -244,14 +244,14 @@ export function useSwapParams({ trade }: { trade: Trade<any, any, any> | null })
         functionName: "transfer" as "transfer",
         args: [
           poolAddress.poolAddress,
-          parseUnits(typedValue, tokenA.decimals), // amountSpecified
+          safeParseUnits(typedValue, tokenA.decimals), // amountSpecified
           encodeFunctionData({
             abi: POOL_ABI,
             functionName: "swapExactInput",
             args: [
               (address as Address) || poolAddress.poolAddress, // recipient
               zeroForOne, //zeroForOne
-              parseUnits(typedValue, tokenA.decimals), // amountSpecified
+              safeParseUnits(typedValue, tokenA.decimals), // amountSpecified
               minimumAmountOut, //amountOutMinimum
               BigInt(sqrtPriceLimitX96.toString()), //sqrtPriceLimitX96
               tokenBStandard === Standard.ERC223, // prefer223Out
@@ -311,7 +311,7 @@ export function useSwapEstimatedGas({ trade }: { trade: Trade<any, any, any> | n
   const { isAllowed: isAllowedA } = useStoreAllowance({
     token: tokenA,
     contractAddress: allowanceTarget,
-    amountToCheck: parseUnits(typedValue, tokenA?.decimals ?? 18),
+    amountToCheck: safeParseUnits(typedValue, tokenA?.decimals ?? 18),
   });
 
   useDeepEffect(() => {
@@ -388,7 +388,7 @@ export default function useSwap() {
   } = useStoreAllowance({
     token: tokenA,
     contractAddress: contractAddress[chainId],
-    amountToCheck: parseUnits(typedValue, tokenA?.decimals ?? 18),
+    amountToCheck: safeParseUnits(typedValue, tokenA?.decimals ?? 18),
   });
 
   const output = useMemo(() => {
@@ -436,7 +436,7 @@ export default function useSwap() {
 
         setSwapStatus(SwapStatus.PENDING_APPROVE);
         const result = await approveA({
-          customAmount: parseUnits(amountToApprove, tokenA?.decimals ?? 18),
+          customAmount: safeParseUnits(amountToApprove, tokenA?.decimals ?? 18),
           customGasSettings: gasSettings,
         });
 
