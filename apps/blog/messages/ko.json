@@ -386,6 +386,7 @@
     "validation_max_characters": "최대 20000자까지 입력할 수 있습니다",
     "sent_successfully": "피드백이 전송되었습니다",
     "something_went_wrong": "문제가 발생했습니다. 나중에 다시 시도해 주세요",
+    "verification_failed": "인증에 실패했습니다. 페이지를 새로고침하거나 광고 차단기를 끈 후 다시 시도해 주세요.",
     "thank_you_for_the_feedback": "피드백 감사합니다! 곧 연락드리겠습니다. <telegram>Telegram</telegram> 또는 <discord>Discord</discord>로도 문의하실 수 있습니다."
   },
   "Post": {

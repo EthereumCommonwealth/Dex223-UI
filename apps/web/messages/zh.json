@@ -453,6 +453,7 @@
     "validation_max_characters": "最多 20000 个字符",
     "sent_successfully": "反馈已成功发送",
     "something_went_wrong": "出现问题，请稍后重试",
+    "verification_failed": "验证失败。请刷新页面或关闭广告拦截器后重试。",
     "thank_you_for_the_feedback": "感谢您的反馈！我们会尽快与您联系。也欢迎通过 <telegram>Telegram</telegram> 或 <discord>Discord</discord> 联系我们。"
   },
   "Converter": {

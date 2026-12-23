@@ -453,6 +453,7 @@
     "validation_max_characters": "Максимум 20000 символов",
     "sent_successfully": "Обратная связь отправлена",
     "something_went_wrong": "Что-то пошло не так, попробуйте позже",
+    "verification_failed": "Проверка не пройдена. Обновите страницу или отключите блокировщик рекламы и попробуйте снова.",
     "thank_you_for_the_feedback": "Спасибо за отзыв! Мы скоро свяжемся с вами. Также можно написать нам в <telegram>Telegram</telegram> или <discord>Discord</discord>."
   },
   "Converter": {
