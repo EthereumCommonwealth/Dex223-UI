@@ -682,6 +682,7 @@ const borrowStatus = load(
 function flowHarness() {
   const previews = {};
   const states = [];
+  let submittedClose;
   const statusStore = () => ({
     setStatus: (value) => states.push(value),
     setErrorType() {},
@@ -727,8 +728,17 @@ function flowHarness() {
     "@/app/[locale]/margin-trading/helpers/assetFunding": assetFunding,
     "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore": {
       PositionCloseStatus: closeStatus,
-      usePositionCloseStatusStore: statusStore,
+      usePositionCloseStatusStore: Object.assign(statusStore, { getState: statusStore }),
+      useSubmittedCloseStore: {
+        getState: () => ({
+          submitted: submittedClose,
+          setSubmitted: (value) => (submittedClose = value),
+        }),
+      },
     },
+    "@/app/[locale]/margin-trading/helpers/positionErc223": load(
+      `${marginRoot}helpers/positionErc223.ts`,
+    ),
     "@/app/[locale]/margin-trading/position/[id]/stores/usePositionDepositStatusStore": {
       PositionDepositStatus: depositStatus,
       SwapError,
@@ -803,7 +813,7 @@ test("gas validation errors leave close, deposit and borrow in a retryable error
   const originalError = console.error;
   console.error = () => {};
   try {
-    await close({ position }).handlePositionClose();
+    await close({ position, autoWithdraw: true }).handlePositionClose();
     assert.equal(states.at(-1), closeStatus.ERROR_CLOSE);
     await deposit({
       position,
