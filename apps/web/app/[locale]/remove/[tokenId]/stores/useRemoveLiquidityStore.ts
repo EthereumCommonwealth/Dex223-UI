@@ -35,5 +35,7 @@ export const useRemoveLiquidityStore = create<RemoveLiquidityStore>((set, get) =
   reset: () =>
     set({
       percentage: 25,
+      // Read again: after a removal, or on another position, the old liquidity is wrong.
+      position: undefined,
     }),
 }));

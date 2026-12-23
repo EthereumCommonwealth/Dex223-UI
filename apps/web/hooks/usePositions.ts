@@ -37,7 +37,7 @@ export type PositionInfo = {
 };
 
 export function usePositionFromTokenId(tokenId: bigint, forceRefresh = true) {
-  const { positions, loading } = usePositionsFromTokenIds(
+  const { positions, loading, refetch } = usePositionsFromTokenIds(
     tokenId ? [tokenId] : undefined,
     forceRefresh,
   );
@@ -46,8 +46,9 @@ export function usePositionFromTokenId(tokenId: bigint, forceRefresh = true) {
     return {
       loading,
       position: positions?.[0],
+      refetch,
     };
-  }, [loading, positions]);
+  }, [loading, positions, refetch]);
 }
 
 export function usePositionsFromTokenIds(tokenIds: bigint[] | undefined, forceRefresh = true) {
@@ -81,7 +82,11 @@ export function usePositionsFromTokenIds(tokenIds: bigint[] | undefined, forceRe
     });
   }, [tokenIds, chainId]);
 
-  const { data: positionsData, isLoading: positionsLoading } = useReadContracts({
+  const {
+    data: positionsData,
+    isLoading: positionsLoading,
+    refetch,
+  } = useReadContracts({
     contracts: positionsContracts,
     query: {
       enabled: !toRefresh,
@@ -91,6 +96,7 @@ export function usePositionsFromTokenIds(tokenIds: bigint[] | undefined, forceRe
   return useMemo(() => {
     return {
       loading: positionsLoading,
+      refetch,
       positions: positionsData
         ?.map((pos, i) => {
           if (!pos || pos.error) {
@@ -125,7 +131,7 @@ export function usePositionsFromTokenIds(tokenIds: bigint[] | undefined, forceRe
         })
         .filter((pos) => Boolean(pos)) as PositionInfo[],
     };
-  }, [positionsData, positionsLoading, tokenIds]);
+  }, [positionsData, positionsLoading, refetch, tokenIds]);
 }
 
 export default function usePositions() {
