@@ -52,12 +52,18 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
     addRecentTransaction: (tx) => (sent.recent = tx),
     addToast: () => sent.toasts++,
     getTransactionWithRetries: async () => {
-      if (noDetails === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
+      if (noDetails === "slow") {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        return { nonce: 7 };
+      }
       if (noDetails) throw new Error("Transaction not found after retries.");
       return { nonce: 1 };
     },
     useRecentTransactionsStore: {
-      getState: () => ({ transactions: entry ? { [USER]: [{ id: "0xhash", ...entry }] } : {} }),
+      getState: () => ({
+        updateTransactionNonce: (...args) => (sent.lateNonce = args),
+        transactions: entry ? { [USER]: [{ id: "0xhash", ...entry }] } : {},
+      }),
     },
     waitForSentTransaction: async ({ getHashes }) => {
       getHashes();
@@ -140,11 +146,14 @@ test("sped up, then canceled: every hash is checked, and the sped-up one counts 
   assert.equal(sent.statuses.at(-1), "success");
 });
 
-test("a slow lookup does not hold back the history entry", async () => {
+test("a slow lookup does not hold back the history entry, and Speed Up gets its nonce later", async () => {
   const started = Date.now();
   const sent = await withdraw(10n, { noDetails: "slow" });
   assert.ok(Date.now() - started < 150);
   assert.equal(sent.recent.hash, "0xhash");
+  assert.equal(sent.recent.nonce, undefined);
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  assert.deepEqual(sent.lateNonce, ["0xhash", 7, USER]);
 });
 
 async function waitFor(minedHash, { hashes = ["0x1", "0x2"], failFirst = 0 } = {}) {

@@ -176,8 +176,9 @@ export default function useWithdraw({
 
         // Only Speed Up needs the nonce, and the lookup can take minutes. The withdrawal belongs in the
         // history without it too.
+        const lookup = getTransactionWithRetries({ hash, publicClient }).catch(() => undefined);
         const transaction = await Promise.race([
-          getTransactionWithRetries({ hash, publicClient }).catch(() => undefined),
+          lookup,
           new Promise<undefined>((resolve) => setTimeout(resolve, NONCE_LOOKUP_TIMEOUT)),
         ]);
 
@@ -206,6 +207,14 @@ export default function useWithdraw({
           },
           address,
         );
+        if (nonce === undefined) {
+          lookup.then((found) => {
+            if (!found) return;
+            useRecentTransactionsStore
+              .getState()
+              .updateTransactionNonce(hash, found.nonce, address);
+          });
+        }
 
         // A speed-up or cancellation replaces the hash in the history and keeps the first as the id.
         const getEntry = () =>
