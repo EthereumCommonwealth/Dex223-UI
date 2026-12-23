@@ -29,7 +29,7 @@ type SubgraphCollect = Pick<SubgraphEvent, "logIndex" | "amount0" | "amount1"> &
 };
 
 export type AccountHistoryData = {
-  swaps: (SubgraphEvent & { transaction: { id: string } })[];
+  swaps: (SubgraphEvent & { recipient: string; transaction: { id: string } })[];
   mints: (SubgraphEvent & { transaction: { id: string } })[];
   // `amount` is the liquidity burned. Collecting fees burns 0 to update them first, and that burn is
   // the only event that ties a fee collection to the account (Collect has no `origin`).
@@ -53,6 +53,7 @@ export type AccountHistoryRow = {
 };
 
 type Movement = Pick<SubgraphEvent, "logIndex" | "token0" | "token1" | "amount0" | "amount1">;
+type Swap = Movement & { recipient: string };
 
 const byLogIndex = (a: Movement, b: Movement) => Number(a.logIndex ?? 0) - Number(b.logIndex ?? 0);
 
@@ -78,21 +79,34 @@ function sumPair(events: Movement[]) {
 /**
  * What went in and what came out of the swaps of one transaction. A route through several pools
  * emits one event per pool; the tokens in between are both received and paid, so they are dropped.
+ *
+ * Undefined when it is not a swap of the account's own: closing or liquidating a margin position
+ * also swaps in the account's transaction, but pays the margin module. Sales of unrelated tokens in
+ * one transaction are left out too, since one "paid and received" pair would be a made-up trade.
  */
-function swapEnds(swaps: Movement[]) {
+function swapEnds(swaps: Swap[], ownRecipients: readonly string[]) {
   const legs = [...swaps].sort(byLogIndex).map((s) => {
     // Pool amounts: positive is paid into the pool, negative is paid out of it.
     const zeroIn = Number(s.amount0) > 0 || Number(s.amount1) < 0;
     const side0 = { token: s.token0, amount: s.amount0.replace("-", "") };
     const side1 = { token: s.token1, amount: s.amount1.replace("-", "") };
-    return zeroIn ? { paid: side0, got: side1 } : { paid: side1, got: side0 };
+    const { recipient } = s;
+    return zeroIn ? { paid: side0, got: side1, recipient } : { paid: side1, got: side0, recipient };
   });
   const paidIds = new Set(legs.map((l) => l.paid.token.id));
   const gotIds = new Set(legs.map((l) => l.got.token.id));
+  const isSingle = (ids: Set<string>, others: Set<string>) =>
+    [...ids].filter((id) => !others.has(id)).length <= 1;
+  if (!isSingle(paidIds, gotIds) || !isSingle(gotIds, paidIds)) return undefined;
+
   const tokenIn = (legs.find((l) => !gotIds.has(l.paid.token.id)) ?? legs[0]).paid.token;
   const tokenOut = (
     [...legs].reverse().find((l) => !paidIds.has(l.got.token.id)) ?? legs[legs.length - 1]
   ).got.token;
+  const paysAccount = legs
+    .filter((l) => l.got.token.id === tokenOut.id)
+    .every((l) => ownRecipients.includes(l.recipient.toLowerCase()));
+  if (!paysAccount) return undefined;
 
   const total = (sides: { token: HistoryToken; amount: string }[], token: HistoryToken) => {
     const matching = sides.filter((s) => s.token.id === token.id);
@@ -120,14 +134,18 @@ function swapEnds(swaps: Movement[]) {
  * than what was read. The three lists are read separately, so a full one says nothing about what
  * happened before its last row: rows from before that point are left out instead of showing, say,
  * old deposits with the swaps between them missing.
+ *
+ * `ownRecipients` are the lowercased addresses a swap of the account pays out to: the account, and
+ * the router, which receives wrapped ether to unwrap it for the account.
  */
 export function accountHistoryRows(
   data: AccountHistoryData,
+  ownRecipients: readonly string[],
   pageSize: number = HISTORY_PAGE_SIZE,
 ): { rows: AccountHistoryRow[]; truncated: boolean } {
   type Group = {
     timestamp: number;
-    swaps: Movement[];
+    swaps: Swap[];
     mints: Movement[];
     burns: Movement[];
     collects: Movement[];
@@ -159,8 +177,10 @@ export function accountHistoryRows(
     const base = { hash, timestamp: g.timestamp };
     if (g.mints.length) rows.push({ ...base, kind: "add", ...sumPair(g.mints) });
     else if (g.burns.length) rows.push({ ...base, kind: "remove", ...sumPair(g.burns) });
-    else if (g.swaps.length) rows.push({ ...base, kind: "swap", ...swapEnds(g.swaps) });
-    else if (g.collects.length) rows.push({ ...base, kind: "collect", ...sumPair(g.collects) });
+    else if (g.swaps.length) {
+      const ends = swapEnds(g.swaps, ownRecipients);
+      if (ends) rows.push({ ...base, kind: "swap", ...ends });
+    } else if (g.collects.length) rows.push({ ...base, kind: "collect", ...sumPair(g.collects) });
   });
   rows.sort((a, b) => b.timestamp - a.timestamp);
 
@@ -179,12 +199,15 @@ export function accountHistoryRows(
   };
 }
 
-type MergeableRow = { hash: string; timestamp?: number };
+type MergeableRow = { id: string; hash: string; timestamp?: number };
 
 /**
  * This browser's records and the on-chain rows as one list, newest first, one row per hash. The
  * browser's record wins because it knows more (an approval, a conversion, a margin swap); it takes
  * the block time and, through `confirm`, the outcome the chain already knows.
+ *
+ * Speed Up and Cancel replace a record's hash as soon as the replacement is sent, and `id` keeps the
+ * original hash. When the original is mined after all, it is found by `id`.
  *
  * Records made before timestamps were stored keep their place next to their neighbors; with nothing
  * to place them by, they stay on top as they were.
@@ -192,17 +215,17 @@ type MergeableRow = { hash: string; timestamp?: number };
 export function mergeAccountHistory<T extends MergeableRow>(
   recorded: readonly T[],
   onChain: readonly (T & { timestamp: number })[],
-  confirm: (record: T) => T = (record) => record,
+  confirm: (record: T, chainRow: T) => T = (record) => record,
 ): T[] {
   const chainByHash = new Map(onChain.map((r) => [r.hash.toLowerCase(), r]));
   const matched = new Set<string>();
 
   const records = recorded.map((record) => {
-    const key = record.hash.toLowerCase();
-    const chainRow = chainByHash.get(key);
+    const chainRow =
+      chainByHash.get(record.hash.toLowerCase()) ?? chainByHash.get(record.id.toLowerCase());
     if (!chainRow) return record;
-    matched.add(key);
-    return { ...confirm(record), timestamp: chainRow.timestamp };
+    matched.add(chainRow.hash.toLowerCase());
+    return { ...confirm(record, chainRow), timestamp: chainRow.timestamp };
   });
 
   // `recorded` is newest first: an undated record happened no earlier than the next dated one.

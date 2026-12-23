@@ -261,6 +261,7 @@
     "history_scope": "Intercambios, liquidez y comisiones cobradas de esta cuenta en {network}, además de todo lo enviado desde este navegador.",
     "history_unsupported": "El historial de la cuenta aún no está disponible en {network}. Solo se muestran las transacciones enviadas desde este navegador.",
     "history_error": "No se pudo cargar la actividad de esta cuenta. Solo se muestran las transacciones enviadas desde este navegador.",
+    "history_refresh_error": "No se pudo actualizar la actividad de esta cuenta. Pueden faltar las transacciones más recientes.",
     "history_retry": "Reintentar",
     "history_loading": "Cargando la actividad de la cuenta",
     "history_empty": "Aún no hay transacciones",

@@ -36,8 +36,16 @@ export default function AccountTransactions({
 }) {
   const t = useTranslations("RecentTransactions");
   const clearTransactions = useRecentTransactionsStore((state) => state.clearTransactions);
-  const { transactions, hasBrowserRecords, isSupported, isLoading, isError, truncated, refetch } =
-    useAccountTransactionHistory(address, chainId);
+  const {
+    transactions,
+    hasBrowserRecords,
+    isSupported,
+    isLoading,
+    isError,
+    hasChainData,
+    truncated,
+    refetch,
+  } = useAccountTransactionHistory(address, chainId);
   const network = networkInfo[chainId].name;
 
   return (
@@ -48,7 +56,7 @@ export default function AccountTransactions({
           type="error"
           text={
             <span role="alert">
-              {t("history_error")}{" "}
+              {t(hasChainData ? "history_refresh_error" : "history_error")}{" "}
               <button
                 // A failed retry sets the error again, so its rejection needs no handling here.
                 onClick={() => refetch().catch(() => undefined)}

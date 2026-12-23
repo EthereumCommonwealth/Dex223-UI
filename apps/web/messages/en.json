@@ -49,6 +49,7 @@
     "history_scope": "Swaps, liquidity and collected fees from this account on {network}, plus everything sent from this browser.",
     "history_unsupported": "Account history isn’t available on {network} yet. Only transactions sent from this browser are shown.",
     "history_error": "Couldn’t load this account’s activity. Only transactions sent from this browser are shown.",
+    "history_refresh_error": "Couldn’t refresh this account’s activity. The latest transactions may be missing.",
     "history_retry": "Try again",
     "history_loading": "Loading account activity",
     "history_empty": "No transactions yet",

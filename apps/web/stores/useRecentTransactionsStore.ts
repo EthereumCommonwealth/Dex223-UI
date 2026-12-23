@@ -270,6 +270,20 @@ const storage: StateStorage = {
   },
 };
 
+function updateRecord(
+  { transactions }: Pick<RecentTransactions, "transactions">,
+  account: string,
+  id: string,
+  update: (transaction: IRecentTransaction) => IRecentTransaction,
+): Pick<RecentTransactions, "transactions"> {
+  return {
+    transactions: {
+      ...transactions,
+      [account]: (transactions[account] ?? []).map((t) => (t.id === id ? update(t) : t)),
+    },
+  };
+}
+
 export const useRecentTransactionsStore = create<RecentTransactions>()(
   persist(
     (set) => ({
@@ -293,66 +307,23 @@ export const useRecentTransactionsStore = create<RecentTransactions>()(
           updatedTransactions[accountAddress] = [newTransaction, ...accountTransactions];
           return { transactions: updatedTransactions, isViewed: false };
         }),
+      // Records are replaced, not edited in place: a component that selects one account's list only
+      // re-renders when that list is a new array.
       updateTransactionStatus: (id, status, account) =>
-        set((state) => {
-          console.log("updateTransactionStatus", id, status, account);
-          const updatedTransactions = { ...state.transactions };
-          const accountTransactions = updatedTransactions[account];
-          const transactionIndex = accountTransactions.findIndex((t) => t.id === id);
-
-          if (transactionIndex === -1) return {};
-
-          accountTransactions[transactionIndex].status = status;
-
-          return { transactions: updatedTransactions };
-        }),
+        set((state) => updateRecord(state, account, id, (t) => ({ ...t, status }))),
       updateTransactionHash: (id, newHash, account, replacement) =>
-        set((state) => {
-          const updatedTransactions = { ...state.transactions };
-          const accountTransactions = updatedTransactions[account];
-          const transaction = accountTransactions.find((t) => t.id === id);
-
-          if (!transaction) return {};
-
-          transaction.hash = newHash;
-          transaction.replacement = replacement;
-
-          return { transactions: updatedTransactions };
-        }),
-
+        set((state) =>
+          updateRecord(state, account, id, (t) => ({ ...t, hash: newHash, replacement })),
+        ),
       updateTransactionNonce: (id, nonce, account) =>
-        set((state) => ({
-          transactions: {
-            ...state.transactions,
-            [account]: (state.transactions[account] ?? []).map((t) =>
-              t.id === id ? { ...t, nonce } : t,
-            ),
-          },
-        })),
+        set((state) => updateRecord(state, account, id, (t) => ({ ...t, nonce }))),
       updateTransactionGasSettings: (id, newGasSettings, account) =>
-        set((state) => {
-          const updatedTransactions = { ...state.transactions };
-          const accountTransactions = updatedTransactions[account];
-          const transaction = accountTransactions.find((t) => t.id === id);
-
-          if (!transaction) return {};
-
-          if (transaction.gas.model === GasFeeModel.EIP1559) {
-            transaction.gas = {
-              ...newGasSettings,
-              gas: transaction.gas.gas,
-            };
-          }
-
-          if (transaction.gas.model === GasFeeModel.LEGACY) {
-            transaction.gas = {
-              ...newGasSettings,
-              gas: transaction.gas.gas,
-            };
-          }
-
-          return { transactions: updatedTransactions };
-        }),
+        set((state) =>
+          updateRecord(state, account, id, (t) => ({
+            ...t,
+            gas: { ...newGasSettings, gas: t.gas.gas },
+          })),
+        ),
       clearTransactions: () =>
         set(() => {
           return { transactions: {} };

@@ -12,6 +12,7 @@ import {
 } from "@/functions/accountHistory";
 import { chainToApolloClient } from "@/graphql/thegraph/apollo";
 import { listedLogo, useTokenListLogos } from "@/hooks/useTokenListLogos";
+import { ROUTER_ADDRESS } from "@/sdk_bi/addresses";
 import { DexChainId } from "@/sdk_bi/chains";
 import {
   GasFeeModel,
@@ -29,6 +30,7 @@ const accountHistoryQuery = gql(`
   query AccountHistory($account: Bytes!, $first: Int!) {
     swaps(first: $first, orderBy: timestamp, orderDirection: desc, where: { origin: $account }) {
       id
+      recipient
       timestamp
       logIndex
       amount0
@@ -83,8 +85,12 @@ const templates = {
 
 const NO_RECORDS: IRecentTransaction[] = [];
 
-const confirm = (record: IRecentTransaction): IRecentTransaction => ({
+const confirm = (record: IRecentTransaction, mined: IRecentTransaction): IRecentTransaction => ({
   ...record,
+  hash: mined.hash,
+  // The original was mined before its replacement, so it was neither cancelled nor repriced.
+  replacement:
+    mined.hash.toLowerCase() === record.hash.toLowerCase() ? record.replacement : undefined,
   // A transaction the subgraph has indexed did not fail and is no longer pending.
   status: RecentTransactionStatus.SUCCESS,
 });
@@ -110,8 +116,11 @@ export function useAccountTransactionHistory(address: Address | undefined, chain
   });
 
   const { rows, truncated } = useMemo(
-    () => (data ? accountHistoryRows(data) : { rows: [], truncated: false }),
-    [data],
+    () =>
+      data && address
+        ? accountHistoryRows(data, [address.toLowerCase(), ROUTER_ADDRESS[chainId].toLowerCase()])
+        : { rows: [], truncated: false },
+    [address, chainId, data],
   );
 
   const transactions = useMemo(() => {
@@ -144,6 +153,8 @@ export function useAccountTransactionHistory(address: Address | undefined, chain
     isSupported,
     isLoading: loading,
     isError: Boolean(error) && !loading,
+    /** What the last successful read returned is still listed, also when a later read fails. */
+    hasChainData: Boolean(data),
     truncated,
     refetch,
   };

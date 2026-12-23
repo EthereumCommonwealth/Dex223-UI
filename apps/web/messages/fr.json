@@ -261,6 +261,7 @@
     "history_scope": "Échanges, liquidité et frais perçus de ce compte sur {network}, ainsi que tout ce qui a été envoyé depuis ce navigateur.",
     "history_unsupported": "L’historique du compte n’est pas encore disponible sur {network}. Seules les transactions envoyées depuis ce navigateur sont affichées.",
     "history_error": "Impossible de charger l’activité de ce compte. Seules les transactions envoyées depuis ce navigateur sont affichées.",
+    "history_refresh_error": "Impossible d’actualiser l’activité de ce compte. Les transactions les plus récentes peuvent manquer.",
     "history_retry": "Réessayer",
     "history_loading": "Chargement de l’activité du compte",
     "history_empty": "Aucune transaction pour le moment",

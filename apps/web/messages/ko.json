@@ -261,6 +261,7 @@
     "history_scope": "{network}에서 이 계정의 스왑, 유동성 및 수령한 수수료와 이 브라우저에서 보낸 모든 거래입니다.",
     "history_unsupported": "{network}에서는 아직 계정 내역을 볼 수 없습니다. 이 브라우저에서 보낸 거래만 표시됩니다.",
     "history_error": "이 계정의 활동을 불러오지 못했습니다. 이 브라우저에서 보낸 거래만 표시됩니다.",
+    "history_refresh_error": "이 계정의 활동을 새로 고치지 못했습니다. 최근 거래가 빠져 있을 수 있습니다.",
     "history_retry": "다시 시도",
     "history_loading": "계정 활동을 불러오는 중",
     "history_empty": "아직 거래가 없습니다",

@@ -15,7 +15,10 @@ new Function(
     compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
   }).outputText,
 )(mod, mod.exports);
-const { accountHistoryRows, mergeAccountHistory } = mod.exports;
+const { mergeAccountHistory } = mod.exports;
+const [ACCOUNT, ROUTER, MARGIN_MODULE] = ["0xacc0", "0x4040", "0x3a49"];
+const accountHistoryRows = (data, pageSize) =>
+  mod.exports.accountHistoryRows(data, [ACCOUNT, ROUTER], pageSize);
 
 const token = (symbol) => ({ id: `0x${symbol.toLowerCase()}`, symbol });
 const [WETH, USDC, D223] = ["WETH", "USDC", "D223"].map(token);
@@ -26,6 +29,7 @@ const event = (hash, timestamp, token0, amount0, token1, amount1, extra = {}) =>
   token1,
   amount0,
   amount1,
+  recipient: ACCOUNT,
   transaction: { id: hash, collects: [] },
   ...extra,
 });
@@ -75,6 +79,29 @@ test("a route split over two pools of the same pair is added up", () => {
     ],
   });
   assert.deepEqual(ends(row), ["2", "WETH", "40", "USDC"]);
+});
+
+test("only swaps that pay the account are its swaps", () => {
+  const swap = (recipient, extra = {}) =>
+    event("0x1", 1, WETH, "1", USDC, "-2000", { recipient, ...extra });
+  const count = (swaps) => accountHistoryRows({ ...none, swaps }).rows.length;
+
+  assert.equal(count([swap("0xACC0")]), 1);
+  // Ether out: the router receives the wrapped token and unwraps it for the account.
+  assert.equal(count([swap(ROUTER)]), 1);
+  // A route's first pool pays the router; the last one pays the account or the margin module.
+  const hop = event("0x1", 1, USDC, "4000", D223, "-900", { recipient: ROUTER });
+  const last = (recipient) =>
+    event("0x1", 1, WETH, "-2", D223, "900", { recipient, logIndex: "2" });
+  assert.equal(count([hop, last(ACCOUNT)]), 1);
+  assert.equal(count([hop, last(MARGIN_MODULE)]), 0);
+  // Closing a margin position sells its assets for the module, in the account's transaction.
+  assert.equal(count([swap(MARGIN_MODULE)]), 0);
+  // Two unrelated sales are not one trade.
+  assert.equal(
+    count([swap(ACCOUNT), event("0x1", 1, D223, "500", USDC, "-1000", { logIndex: "2" })]),
+    0,
+  );
 });
 
 test("adding, removing and collecting are told apart", () => {
@@ -128,7 +155,8 @@ test("rows are newest first, and older rows are held back when a list is cut off
   );
 });
 
-const chain = (hash, timestamp) => ({ hash, timestamp, from: "chain" });
+const chain = (hash, timestamp) => ({ id: hash, hash, timestamp, from: "chain" });
+const recorded = (hash, extra = {}) => ({ id: hash, hash, ...extra });
 const hashes = (rows) => rows.map((r) => r.hash);
 
 test("another browser: nothing recorded, the account's history still shows", () => {
@@ -140,20 +168,32 @@ test("another browser: nothing recorded, the account's history still shows", () 
 
 test("a transaction in both lists shows once, as recorded, with the chain's outcome", () => {
   const rows = mergeAccountHistory(
-    [{ hash: "0xAB", from: "browser", status: "pending" }],
+    [recorded("0xAB", { from: "browser", status: "pending" })],
     [chain("0xab", 7)],
     (r) => ({ ...r, status: "success" }),
   );
-  assert.deepEqual(rows, [{ hash: "0xAB", from: "browser", status: "success", timestamp: 7 }]);
+  assert.deepEqual(rows, [
+    { id: "0xAB", hash: "0xAB", from: "browser", status: "success", timestamp: 7 },
+  ]);
+});
+
+test("a speed-up or cancel that lost the race still shows once", () => {
+  // `hash` is the replacement's, which was never mined; `id` is the original's, which was.
+  const rows = mergeAccountHistory(
+    [{ id: "0xA", hash: "0xB", replacement: "cancelled" }],
+    [chain("0xa", 7)],
+    (r, mined) => ({ ...r, hash: mined.hash, replacement: undefined }),
+  );
+  assert.deepEqual(rows, [{ id: "0xA", hash: "0xa", replacement: undefined, timestamp: 7 }]);
 });
 
 test("records keep their place in time", () => {
   const rows = mergeAccountHistory(
     [
-      { hash: "0xpending", timestamp: 50 },
-      { hash: "0xapprove" }, // undated, sent before 0xpending and after 0xswap
-      { hash: "0xswap" },
-      { hash: "0xoldest" }, // undated, older than everything dated
+      recorded("0xpending", { timestamp: 50 }),
+      recorded("0xapprove"), // undated, sent before 0xpending and after 0xswap
+      recorded("0xswap"),
+      recorded("0xoldest"), // undated, older than everything dated
     ],
     [chain("0xelsewhere", 40), chain("0xswap", 30), chain("0xfirst", 10)],
   );
@@ -169,7 +209,7 @@ test("records keep their place in time", () => {
 
 test("undated records with nothing to place them by stay on top, in order", () => {
   assert.deepEqual(
-    hashes(mergeAccountHistory([{ hash: "0x2" }, { hash: "0x1" }], [chain("0xc", 9)])),
+    hashes(mergeAccountHistory([recorded("0x2"), recorded("0x1")], [chain("0xc", 9)])),
     ["0x2", "0x1", "0xc"],
   );
 });
@@ -178,7 +218,7 @@ test("every language has the panel's strings", () => {
   const keys = Object.keys(
     JSON.parse(fs.readFileSync(path.join(web, "messages/en.json"), "utf8")).RecentTransactions,
   ).filter((k) => /^(history_|full_history|clear_browser|recorded_)/.test(k));
-  assert.equal(keys.length, 9);
+  assert.equal(keys.length, 10);
   for (const file of fs.readdirSync(path.join(web, "messages"))) {
     const strings = JSON.parse(
       fs.readFileSync(path.join(web, "messages", file), "utf8"),
@@ -188,4 +228,64 @@ test("every language has the panel's strings", () => {
       assert.ok(strings[k].includes("{network}"), `${file} ${k}`),
     );
   }
+});
+
+test("a change to a record gives the account a new list, so an open panel re-renders", () => {
+  const source = fs.readFileSync(path.join(web, "stores/useRecentTransactionsStore.ts"), "utf8");
+  const store = { exports: {} };
+  const stubs = {
+    zustand: {
+      create: () => (init) => {
+        let state;
+        const set = (fn) => (state = { ...state, ...fn(state) });
+        state = init(set);
+        return { getState: () => state };
+      },
+    },
+    "zustand/middleware": { createJSONStorage: () => undefined, persist: (init) => init },
+  };
+  new Function(
+    "module",
+    "exports",
+    "require",
+    ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    }).outputText,
+  )(store, store.exports, (name) => stubs[name] ?? {});
+  const { useRecentTransactionsStore, GasFeeModel } = store.exports;
+  const state = () => useRecentTransactionsStore.getState();
+
+  const list = () => state().transactions[ACCOUNT];
+  const gas = { model: GasFeeModel.LEGACY, gas: "21000", gasPrice: "1" };
+  state().addRecentTransaction({ hash: "0x1", gas }, ACCOUNT);
+  state().addRecentTransaction({ hash: "0x2", gas }, ACCOUNT);
+  assert.ok(list()[0].timestamp > 1_700_000_000);
+
+  const newFee = { model: GasFeeModel.LEGACY, gasPrice: "9" };
+  const changes = [
+    [() => state().updateTransactionStatus("0x1", 1, ACCOUNT), { status: 1 }],
+    [
+      () => state().updateTransactionHash("0x1", "0x3", ACCOUNT, "repriced"),
+      { hash: "0x3", replacement: "repriced" },
+    ],
+    [() => state().updateTransactionNonce("0x1", 5, ACCOUNT), { nonce: 5 }],
+    [
+      () => state().updateTransactionGasSettings("0x1", newFee, ACCOUNT),
+      { gas: { ...newFee, gas: "21000" } },
+    ],
+  ];
+  for (const [change, expected] of changes) {
+    const before = list();
+    const [other, record] = before;
+    const copy = { ...record };
+    change();
+    assert.notEqual(list(), before);
+    assert.deepEqual(record, copy, "the old record is left as it was");
+    assert.deepEqual(list()[1], { ...copy, ...expected });
+    assert.equal(list()[0], other);
+  }
+  // After clearing, a transaction that was still being tracked has no list to update.
+  state().clearTransactions();
+  state().updateTransactionStatus("0x1", 1, ACCOUNT);
+  assert.deepEqual(list(), []);
 });
