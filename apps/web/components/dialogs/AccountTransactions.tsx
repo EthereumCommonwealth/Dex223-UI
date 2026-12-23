@@ -19,8 +19,8 @@ function SkeletonRow() {
     <div className="flex items-center gap-2 bg-tertiary-bg rounded-3 p-4 md:p-5">
       <Skeleton shape="circle" className="w-12 h-12 flex-shrink-0" />
       <div className="flex flex-col gap-2">
-        <Skeleton className="w-24 h-4" />
-        <Skeleton className="w-48 h-4" />
+        <Skeleton className="w-[96px] h-4" />
+        <Skeleton className="w-[192px] h-4" />
       </div>
     </div>
   );
