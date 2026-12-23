@@ -57,6 +57,7 @@ const useWithdrawParams = ({
 };
 
 const WITHDRAW_DEFAULT_GAS_LIMIT = BigInt(50000);
+const NONCE_LOOKUP_TIMEOUT = 5000;
 export function useWithdrawEstimatedGas({
   token,
   contractAddress,
@@ -173,11 +174,12 @@ export default function useWithdraw({
         setHash(hash);
         setStatus(AllowanceStatus.LOADING);
 
-        // Only Speed Up needs the nonce. Without it the withdrawal still belongs in the history.
-        const transaction = await getTransactionWithRetries({
-          hash,
-          publicClient,
-        }).catch(() => undefined);
+        // Only Speed Up needs the nonce, and the lookup can take minutes. The withdrawal belongs in the
+        // history without it too.
+        const transaction = await Promise.race([
+          getTransactionWithRetries({ hash, publicClient }).catch(() => undefined),
+          new Promise<undefined>((resolve) => setTimeout(resolve, NONCE_LOOKUP_TIMEOUT)),
+        ]);
 
         const nonce = transaction?.nonce;
 
@@ -208,8 +210,10 @@ export default function useWithdraw({
         // A speed-up or cancellation replaces the hash in the history and keeps the first as the id.
         const getEntry = () =>
           useRecentTransactionsStore.getState().transactions[address]?.find((tx) => tx.id === hash);
+        // It can happen more than once, and any of them can be the one that is mined.
+        const hashes = new Set([hash]);
         const receipt = await waitForSentTransaction({
-          getHashes: () => [...new Set([hash, getEntry()?.hash ?? hash])],
+          getHashes: () => [...hashes.add(getEntry()?.hash ?? hash)],
           publicClient,
         });
 
@@ -222,7 +226,8 @@ export default function useWithdraw({
           return;
         }
 
-        if (receipt.transactionHash !== hash && getEntry()?.replacement === "cancelled") {
+        const entry = getEntry();
+        if (entry?.replacement === "cancelled" && receipt.transactionHash === entry.hash) {
           setStatus(AllowanceStatus.INITIAL);
           addToast("Withdrawal canceled", "info");
           return;

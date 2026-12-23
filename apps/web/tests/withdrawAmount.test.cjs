@@ -22,7 +22,7 @@ function handlerSource() {
   }).outputText;
 }
 
-async function withdraw(typed, { neverConfirms = false, walletRejects = false, noDetails = false, entry, mined = "0xhash" } = {}) {
+async function withdraw(typed, { neverConfirms = false, walletRejects = false, noDetails = false, entry, later, mined = "0xhash" } = {}) {
   const sent = { statuses: [], toasts: 0 };
   const deps = {
     amountToWithdraw: DEPOSITED,
@@ -43,6 +43,7 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
       },
     },
     customGasLimit: undefined,
+    NONCE_LOOKUP_TIMEOUT: 20,
     gasSettings: {},
     gasModel: 0,
     setStatus: (s) => sent.statuses.push(s),
@@ -51,6 +52,7 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
     addRecentTransaction: (tx) => (sent.recent = tx),
     addToast: () => sent.toasts++,
     getTransactionWithRetries: async () => {
+      if (noDetails === "slow") await new Promise((resolve) => setTimeout(resolve, 200));
       if (noDetails) throw new Error("Transaction not found after retries.");
       return { nonce: 1 };
     },
@@ -58,6 +60,8 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
       getState: () => ({ transactions: entry ? { [USER]: [{ id: "0xhash", ...entry }] } : {} }),
     },
     waitForSentTransaction: async ({ getHashes }) => {
+      getHashes();
+      if (later) Object.assign(entry, later);
       sent.waitedFor = getHashes();
       return neverConfirms ? undefined : { status: "success", transactionHash: mined };
     },
@@ -124,6 +128,23 @@ test("a canceled withdrawal is not shown as done", async () => {
   // The cancellation came too late: the withdrawal itself was mined.
   const tooLate = await withdraw(10n, { entry, mined: "0xhash" });
   assert.equal(tooLate.statuses.at(-1), "success");
+});
+
+test("sped up, then canceled: every hash is checked, and the sped-up one counts as done", async () => {
+  const sent = await withdraw(10n, {
+    entry: { hash: "0xfaster", replacement: "repriced" },
+    later: { hash: "0xcancel", replacement: "cancelled" },
+    mined: "0xfaster",
+  });
+  assert.deepEqual(sent.waitedFor, ["0xhash", "0xfaster", "0xcancel"]);
+  assert.equal(sent.statuses.at(-1), "success");
+});
+
+test("a slow lookup does not hold back the history entry", async () => {
+  const started = Date.now();
+  const sent = await withdraw(10n, { noDetails: "slow" });
+  assert.ok(Date.now() - started < 150);
+  assert.equal(sent.recent.hash, "0xhash");
 });
 
 async function waitFor(minedHash, { hashes = ["0x1", "0x2"], failFirst = 0 } = {}) {
