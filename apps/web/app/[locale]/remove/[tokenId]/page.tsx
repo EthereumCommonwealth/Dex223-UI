@@ -174,7 +174,13 @@ export default function DecreaseLiquidityPage({
     setTokenId,
     position: storedPosition,
   } = useRemoveLiquidityStore();
-  const { setStatus, status, hash } = useRemoveLiquidityStatusStore();
+  const {
+    setStatus,
+    status,
+    hash,
+    submitted: lastSubmitted,
+    setSubmitted,
+  } = useRemoveLiquidityStatusStore();
   const { setRefreshDepositsTrigger, refreshDepositsTrigger } = useRefreshDepositsDataStore();
   const t = useTranslations("Liquidity");
 
@@ -232,7 +238,8 @@ export default function DecreaseLiquidityPage({
   const { blockNumber } = useGlobalBlockNumber();
   useEffect(() => {
     if (blockNumber) {
-      refetchPosition();
+      // A slow read has to finish: by default each block would cancel it and start over.
+      refetchPosition({ cancelRefetch: false });
     }
   }, [blockNumber, refetchPosition]);
 
@@ -243,23 +250,36 @@ export default function DecreaseLiquidityPage({
     }
   }, [position, storedPosition, setPosition]);
 
-  // Before the removal the dialog lists what will be removed. After it, what is left in the pool,
-  // once the position read back differs from the one that was submitted.
-  const [submittedLiquidity, setSubmittedLiquidity] = useState<string | undefined>(undefined);
+  // Before the removal the dialog lists what will be removed, while it runs what was confirmed (the
+  // position can already be read back smaller), and after it what is left in the pool, once the
+  // position read back differs from the one that was submitted.
+  const amountOf = (amount: CurrencyAmount<Currency>, percent: number) =>
+    amount.multiply(new Percent(percent)).divide(BigInt(100)).toSignificant();
   const submitRemoval = () => {
-    setSubmittedLiquidity(position?.liquidity.toString());
+    if (position) {
+      setSubmitted({
+        positionKey,
+        liquidity: position.liquidity.toString(),
+        amounts: [amountOf(position.amount0, percentage), amountOf(position.amount1, percentage)],
+      });
+    }
     handleRemoveLiquidity().then();
   };
+  const submitted = lastSubmitted?.positionKey === positionKey ? lastSubmitted : undefined;
+  const isRemoving = [RemoveLiquidityStatus.PENDING, RemoveLiquidityStatus.LOADING].includes(
+    status,
+  );
   const isRemoved = status === RemoveLiquidityStatus.SUCCESS;
   const isWaitingForNewLiquidity =
-    isRemoved && position?.liquidity.toString() === submittedLiquidity;
-  const dialogAmount = (amount?: CurrencyAmount<Currency>) =>
-    !amount || isWaitingForNewLiquidity
-      ? t("loading")
-      : amount
-          .multiply(new Percent(isRemoved ? 100 : percentage))
-          .divide(BigInt(100))
-          .toSignificant();
+    isRemoved && position?.liquidity.toString() === submitted?.liquidity;
+  const dialogAmount = (index: 0 | 1) => {
+    if (isRemoving && submitted) return submitted.amounts[index];
+    if (!position || isWaitingForNewLiquidity) return t("loading");
+    return amountOf(
+      index === 0 ? position.amount0 : position.amount1,
+      isRemoved ? 100 : percentage,
+    );
+  };
 
   useEffect(() => {
     setTokenA(tokenA);
@@ -649,8 +669,8 @@ export default function DecreaseLiquidityPage({
 
           <div className="py-5">
             <div className="grid gap-3">
-              <RemoveLiquidityRow token={tokenA} amount={dialogAmount(position?.amount0)} />
-              <RemoveLiquidityRow token={tokenB} amount={dialogAmount(position?.amount1)} />
+              <RemoveLiquidityRow token={tokenA} amount={dialogAmount(0)} />
+              <RemoveLiquidityRow token={tokenB} amount={dialogAmount(1)} />
             </div>
           </div>
 
