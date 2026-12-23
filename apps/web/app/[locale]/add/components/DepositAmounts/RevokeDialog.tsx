@@ -78,8 +78,12 @@ export const RevokeDialog = () => {
   const [error, setError] = useState("");
 
   // The dialog stays mounted, so an amount typed for one token would still be there for the next.
+  // "Details" reopens it while a withdrawal is running: that amount has to stay.
   useEffect(() => {
-    if (isOpen) {
+    const isRunning = [AllowanceStatus.PENDING, AllowanceStatus.LOADING].includes(
+      useRevokeStatusStore.getState().status,
+    );
+    if (isOpen && !isRunning) {
       setLocalValue(undefined);
       setError("");
     }

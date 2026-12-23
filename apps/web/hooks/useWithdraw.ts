@@ -156,6 +156,7 @@ export default function useWithdraw({
         ...params,
         args: [tokenAddress, recipient, amount] as [Address, Address, bigint],
       };
+      let isSent = false;
       try {
         const estimatedGas = await publicClient.estimateContractGas(withdrawParams);
         const gasToUse = customGasLimit ? customGasLimit : estimatedGas + BigInt(10000); // set custom gas here if user changed it
@@ -167,6 +168,7 @@ export default function useWithdraw({
         });
 
         const hash = await walletClient.writeContract(request);
+        isSent = true;
 
         const transaction = await getTransactionWithRetries({
           hash,
@@ -217,6 +219,12 @@ export default function useWithdraw({
         }
       } catch (e) {
         console.log(e);
+        if (isSent) {
+          // Broadcast already, so it can still be mined. Offering Withdraw again could take the
+          // amount out twice.
+          setStatus(AllowanceStatus.LOADING);
+          return;
+        }
         setStatus(AllowanceStatus.INITIAL);
         addToast((e as any).toString(), "error");
       }

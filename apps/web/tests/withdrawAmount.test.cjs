@@ -22,8 +22,8 @@ function handlerSource() {
   }).outputText;
 }
 
-async function withdraw(typed) {
-  const sent = {};
+async function withdraw(typed, { waitFails = false, walletRejects = false } = {}) {
+  const sent = { statuses: [], toasts: 0 };
   const deps = {
     amountToWithdraw: DEPOSITED,
     contractAddress: "0x2222222222222222222222222222222222222222",
@@ -34,22 +34,31 @@ async function withdraw(typed) {
     publicClient: {
       estimateContractGas: async (p) => ((sent.estimated = p.args), 50_000n),
       simulateContract: async (p) => ({ request: p }),
-      waitForTransactionReceipt: async () => ({ status: "success" }),
+      waitForTransactionReceipt: async () => {
+        if (waitFails) throw new Error("timed out");
+        return { status: "success" };
+      },
     },
-    walletClient: { writeContract: async (p) => ((sent.written = p.args), "0xhash") },
+    walletClient: {
+      writeContract: async (p) => {
+        if (walletRejects) throw new Error("rejected");
+        sent.written = p.args;
+        return "0xhash";
+      },
+    },
     customGasLimit: undefined,
     gasSettings: {},
     gasModel: 0,
-    setStatus: () => {},
+    setStatus: (s) => sent.statuses.push(s),
     setHash: () => {},
     setRefreshDepositsTrigger: () => {},
     addRecentTransaction: (tx) => (sent.recent = tx),
-    addToast: (message) => assert.fail(message),
+    addToast: () => sent.toasts++,
     getTransactionWithRetries: async () => ({ nonce: 1 }),
     stringifyObject: (o) => o,
     getAbiItem: () => ({}),
     formatUnits: (v) => v.toString(),
-    AllowanceStatus: {},
+    AllowanceStatus: { INITIAL: "initial", PENDING: "pending", LOADING: "loading", SUCCESS: "success" },
     RecentTransactionTitleTemplate: {},
     Standard: {},
     NONFUNGIBLE_POSITION_MANAGER_ABI: [],
@@ -74,4 +83,16 @@ test("without a typed amount the whole deposit is withdrawn", async () => {
 test("zero never turns into the whole deposit", async () => {
   const sent = await withdraw(0n);
   assert.deepEqual(sent.written, [TOKEN, USER, 0n]);
+});
+
+test("a sent withdrawal that is not confirmed in time does not offer Withdraw again", async () => {
+  const sent = await withdraw(10n, { waitFails: true });
+  assert.equal(sent.statuses.at(-1), "loading");
+  assert.ok(!sent.statuses.includes("initial"));
+});
+
+test("a rejected request can be tried again", async () => {
+  const sent = await withdraw(10n, { walletRejects: true });
+  assert.equal(sent.statuses.at(-1), "initial");
+  assert.equal(sent.toasts, 1);
 });
