@@ -236,6 +236,8 @@ interface RecentTransactions {
     account: string,
     replacement: "repriced" | "cancelled",
   ) => void;
+  /** Fills in a nonce that wasn't known when the transaction was added; Speed Up needs it. */
+  updateTransactionNonce: (id: string, nonce: number, account: string) => void;
   updateTransactionGasSettings: (
     id: string,
     newGasSettings: RecentTransactionGasLimit,
@@ -315,6 +317,15 @@ export const useRecentTransactionsStore = create<RecentTransactions>()(
           return { transactions: updatedTransactions };
         }),
 
+      updateTransactionNonce: (id, nonce, account) =>
+        set((state) => ({
+          transactions: {
+            ...state.transactions,
+            [account]: (state.transactions[account] ?? []).map((t) =>
+              t.id === id ? { ...t, nonce } : t,
+            ),
+          },
+        })),
       updateTransactionGasSettings: (id, newGasSettings, account) =>
         set((state) => {
           const updatedTransactions = { ...state.transactions };
