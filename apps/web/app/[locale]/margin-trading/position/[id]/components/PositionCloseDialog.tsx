@@ -9,7 +9,11 @@ import { useOpenMarginSwapForPosition } from "@/app/[locale]/margin-swap/hooks/u
 import MarginGasSettings from "@/app/[locale]/margin-trading/components/MarginGasSettings";
 import MarginRevertReason from "@/app/[locale]/margin-trading/components/MarginRevertReason";
 import { SimpleInfoBlock } from "@/app/[locale]/margin-trading/components/widgets/OrderInfoBlock";
-import { getPositionClosePayout } from "@/app/[locale]/margin-trading/helpers/positionErc223";
+import {
+  isClosingFeeBlocked,
+  isUnexplainedRevert,
+  pickAutoWithdraw,
+} from "@/app/[locale]/margin-trading/helpers/positionErc223";
 import usePositionClose from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionClose";
 import usePositionStatus from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionStatus";
 import {
@@ -42,6 +46,7 @@ import { formatFloat } from "@/functions/formatFloat";
 import { getMarginRevertCode } from "@/functions/marginRevert";
 import useCanReceiveERC223 from "@/hooks/useCanReceiveERC223";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
+import { refreshMarginQueries } from "@/hooks/useMarginModuleApolloClient";
 import { MARGIN_TRADING_ADDRESS } from "@/sdk_bi/addresses";
 import { getTokenAddressForStandard } from "@/sdk_bi/standard";
 
@@ -78,11 +83,14 @@ function PositionCloseActionButton({
   position,
   close: { status, hash, autoWithdraw: sentWithAutoWithdraw },
   autoWithdraw,
+  isReady,
   feeBlocked,
 }: {
   position: MarginPosition;
   close: PositionCloseState;
   autoWithdraw: boolean;
+  /** False while it isn't known yet whether the assets can be sent with the close. */
+  isReady: boolean;
   feeBlocked: boolean;
 }) {
   const t = useTranslations("Margin");
@@ -137,7 +145,7 @@ function PositionCloseActionButton({
   }
 
   return (
-    <Button onClick={() => handlePositionClose()} fullWidth>
+    <Button onClick={() => handlePositionClose()} disabled={!isReady} fullWidth>
       {t("close_margin_position")}
     </Button>
   );
@@ -169,7 +177,13 @@ export default function PositionCloseDialog({
   // stays: the position is closed, even while the page still loads that.
   useEffect(() => {
     if (!isOpen) return;
+    const { closes, updateClose } = usePositionCloseStore.getState();
+    if (closes[closeKey]) updateClose(closeKey, { isShown: true });
     return () => {
+      const { closes, updateClose } = usePositionCloseStore.getState();
+      if (!closes[closeKey]) return;
+      updateClose(closeKey, { isShown: false });
+      if (closes[closeKey].status === PositionCloseStatus.SUCCESS) refreshMarginQueries(chainId);
       setTimeout(() => {
         const { closes, startClose } = usePositionCloseStore.getState();
         if (closes[closeKey]?.status === PositionCloseStatus.ERROR_CLOSE) {
@@ -177,7 +191,7 @@ export default function PositionCloseDialog({
         }
       }, 400);
     };
-  }, [closeKey, isOpen]);
+  }, [chainId, closeKey, isOpen]);
 
   const isInitialStatus = useMemo(() => status === PositionCloseStatus.INITIAL, [status]);
   const isFinalStatus = useMemo(
@@ -192,10 +206,26 @@ export default function PositionCloseDialog({
   const [addressForAssets, setAddressForAssets] = useState<string>(position.owner);
   const { expectedBalance, actualBalance } = usePositionStatus(position);
 
-  const { autoWithdraw, feeBlocked } = getPositionClosePayout(position, {
-    ownerCanReceive: useCanReceiveERC223(position.owner),
-    closerCanReceive: useCanReceiveERC223(address),
+  const feeBlocked = isClosingFeeBlocked(position.order, useCanReceiveERC223(address));
+  const simulation = {
+    abi: MARGIN_MODULE_ABI,
+    address: MARGIN_TRADING_ADDRESS[chainId],
+    functionName: "positionClose",
+    account: address,
+  } as const;
+  const canSimulate = isOpen && isInitialStatus && !!address && isMarginDeployed(chainId);
+  const withdrawing = useSimulateContract({
+    ...simulation,
+    args: [BigInt(position.id), true],
+    query: { enabled: canSimulate, retry: 1 },
   });
+  const keeping = useSimulateContract({
+    ...simulation,
+    args: [BigInt(position.id), false],
+    query: { enabled: canSimulate && isUnexplainedRevert(withdrawing), retry: 1 },
+  });
+  const decided = pickAutoWithdraw(withdrawing, keeping);
+  const autoWithdraw = decided ?? true;
   const actionWithAssets = autoWithdraw
     ? ActionWithAssets.SEND_TO_ADDRESS
     : ActionWithAssets.RETURN_TO_CONTRACT;
@@ -248,14 +278,7 @@ export default function PositionCloseDialog({
   // the debt, and shows "not enough to close" only when the close would revert MM31. The borrower
   // used to be sent to Margin swap even when the sale would have covered the debt.
   const isOwner = address?.toLowerCase() === position.owner.toLowerCase();
-  const { error: closeSimulationError, isSuccess: closeSimulates } = useSimulateContract({
-    abi: MARGIN_MODULE_ABI,
-    address: MARGIN_TRADING_ADDRESS[chainId],
-    functionName: "positionClose",
-    args: [BigInt(position.id), autoWithdraw],
-    account: address,
-    query: { enabled: isOpen && !!address && isMarginDeployed(chainId) },
-  });
+  const { error: closeSimulationError, isSuccess: closeSimulates } = withdrawing;
   const holdingsFallShort = getMarginRevertCode(closeSimulationError) === "MM31";
   // While the simulation loads, the borrower's view keeps the old base-asset comparison; the lender's
   // view shows the close (it simulates again before sending). Any other revert also shows the close
@@ -455,6 +478,7 @@ export default function PositionCloseDialog({
                 position={position}
                 close={close}
                 autoWithdraw={autoWithdraw}
+                isReady={decided !== undefined}
                 feeBlocked={feeBlocked}
               />
             </div>

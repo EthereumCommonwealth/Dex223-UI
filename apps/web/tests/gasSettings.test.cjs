@@ -729,6 +729,7 @@ function flowHarness() {
     },
     "@/app/[locale]/margin-trading/helpers/positionErc223": load(
       `${marginRoot}helpers/positionErc223.ts`,
+      { "@/functions/marginRevert": marginRevertStub },
     ),
     "@/app/[locale]/margin-trading/position/[id]/stores/usePositionDepositStatusStore": {
       PositionDepositStatus: depositStatus,

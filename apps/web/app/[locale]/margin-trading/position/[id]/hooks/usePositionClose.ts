@@ -60,7 +60,7 @@ export default function usePositionClose({
 
     const key = getCloseKey(chainId, position.id);
     const { startClose, updateClose } = usePositionCloseStore.getState();
-    startClose(key, { status: PositionCloseStatus.PENDING_CLOSE, autoWithdraw });
+    startClose(key, { status: PositionCloseStatus.PENDING_CLOSE, isShown: true, autoWithdraw });
 
     const params = {
       abi: MARGIN_MODULE_ABI,
@@ -166,9 +166,11 @@ export default function usePositionClose({
     const receipt = await publicClient.waitForTransactionReceipt({ hash: closePositionHash });
 
     if (receipt.status === "success") {
-      refreshMarginQueries(chainId);
       const assets = await readResult(receipt).catch(() => undefined);
       updateClose(key, { status: PositionCloseStatus.SUCCESS, assets });
+      // In a list, the reloaded position replaces the card and its open dialog, so the dialog
+      // refreshes when it is closed.
+      if (!usePositionCloseStore.getState().closes[key]?.isShown) refreshMarginQueries(chainId);
     } else {
       const revert = await getMinedRevert(publicClient, closePositionHash);
       updateClose(key, { status: PositionCloseStatus.ERROR_CLOSE, revert });

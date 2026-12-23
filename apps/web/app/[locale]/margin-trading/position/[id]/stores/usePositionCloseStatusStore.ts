@@ -17,6 +17,8 @@ export enum PositionCloseStatus {
 export type PositionCloseState = {
   status: PositionCloseStatus;
   hash?: Hash;
+  /** The dialog is open and shows this close. */
+  isShown?: boolean;
   /** Why the close failed. */
   revert?: MarginRevert;
   /** What the close was sent with: the wallet can change before it is mined. */

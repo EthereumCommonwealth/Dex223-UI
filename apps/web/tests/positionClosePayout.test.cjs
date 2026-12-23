@@ -10,48 +10,47 @@ const { outputText } = ts.transpileModule(
   { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } },
 );
 const mod = { exports: {} };
-new Function("require", "module", "exports", outputText)(require, mod, mod.exports);
-const { getPositionClosePayout, toAssetAmounts } = mod.exports;
+// Stands in for functions/marginRevert, which marginRevert.test.cjs covers.
+const getMarginRevertCode = (error) => /\bMM\d+\b/.exec(error.message)?.[0];
+new Function("require", "module", "exports", outputText)(
+  () => ({ getMarginRevertCode }),
+  mod,
+  mod.exports,
+);
+const { isClosingFeeBlocked, pickAutoWithdraw, toAssetAmounts } = mod.exports;
 
 const token = (n) => ({ wrapped: { address0: `0xA${n}`, address1: `0xB${n}` } });
-const position = (address, { balance = 5n, fee = "0xA2", base = "0xA3" } = {}) => ({
-  assets: [token(1)],
-  assetAddresses: [{ address, balance }],
-  order: {
+const revert = (message) => ({ status: "error", error: new Error(message) });
+const pending = { status: "pending", error: null };
+const success = { status: "success", error: null };
+
+test("the assets are sent with the close when that works", () => {
+  assert.equal(pickAutoWithdraw(success, pending), true);
+});
+
+test("a wallet that can't receive them closes and leaves the assets in the contract", () => {
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), success), false);
+});
+
+test("nothing is chosen until both answers it needs are in", () => {
+  assert.equal(pickAutoWithdraw(pending, pending), undefined);
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), pending), undefined);
+});
+
+test("a margin code, a failed request or a close that fails both ways keeps the normal close", () => {
+  assert.equal(pickAutoWithdraw(revert("execution reverted: MM30"), success), true);
+  assert.equal(pickAutoWithdraw(revert("HTTP request failed."), success), true);
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), revert("execution reverted")), true);
+});
+
+test("an ERC-223 liquidation fee blocks a closer that can't receive it", () => {
+  const order = (address) => ({
     liquidationRewardAsset: token(2),
-    liquidationRewardAddress: fee,
-    baseAsset: token(3),
-    baseAssetAddress: base,
-  },
-});
-const smart = { ownerCanReceive: false, closerCanReceive: false };
-const standard = { ownerCanReceive: true, closerCanReceive: true };
-
-test("a wallet that can receive ERC-223 gets its assets with the close", () => {
-  assert.deepEqual(getPositionClosePayout(position("0xb1", { fee: "0xb2" }), standard), {
-    autoWithdraw: true,
-    feeBlocked: false,
+    liquidationRewardAddress: address,
   });
-});
-
-test("a smart account closes and leaves ERC-223 assets in the contract", () => {
-  assert.deepEqual(getPositionClosePayout(position("0xb1"), smart), {
-    autoWithdraw: false,
-    feeBlocked: false,
-  });
-});
-
-test("ERC-20 assets, or an empty ERC-223 balance, are still sent to a smart account", () => {
-  assert.equal(getPositionClosePayout(position("0xa1"), smart).autoWithdraw, true);
-  assert.equal(getPositionClosePayout(position("0xb1", { balance: 0n }), smart).autoWithdraw, true);
-});
-
-test("an ERC-223 base asset can be paid out after a sale, so it stays in the contract too", () => {
-  assert.equal(getPositionClosePayout(position("0xa1", { base: "0xb3" }), smart).autoWithdraw, false);
-  assert.equal(
-    getPositionClosePayout(position("0xa1", { base: "0xb3" }), standard).autoWithdraw,
-    true,
-  );
+  assert.equal(isClosingFeeBlocked(order("0xb2"), false), true);
+  assert.equal(isClosingFeeBlocked(order("0xb2"), true), false);
+  assert.equal(isClosingFeeBlocked(order("0xa2"), false), false);
 });
 
 test("the result adds up both forms of a token and skips empty balances", () => {
@@ -95,27 +94,4 @@ test("closing one position leaves the state of another alone", () => {
     autoWithdraw: false,
     hash: "0xa",
   });
-});
-
-test("the owner's wallet decides about the assets, the closer's about the fee", () => {
-  const p = position("0xb1", { fee: "0xb2" });
-  assert.deepEqual(getPositionClosePayout(p, { ownerCanReceive: false, closerCanReceive: true }), {
-    autoWithdraw: false,
-    feeBlocked: false,
-  });
-  assert.deepEqual(getPositionClosePayout(p, { ownerCanReceive: true, closerCanReceive: false }), {
-    autoWithdraw: true,
-    feeBlocked: true,
-  });
-});
-
-test("the estimate, the simulation and the transaction all use the chosen payout", () => {
-  const hook = fs.readFileSync(path.join(margin, "position/[id]/hooks/usePositionClose.ts"), "utf8");
-  const dialog = fs.readFileSync(
-    path.join(margin, "position/[id]/components/PositionCloseDialog.tsx"),
-    "utf8",
-  );
-  const args = (source) => source.match(/args: \[BigInt\(position\.id\), \w+\]/g);
-  assert.deepEqual(new Set([...args(hook), ...args(dialog)]), new Set(["args: [BigInt(position.id), autoWithdraw]"]));
-  assert.equal(args(hook).length + args(dialog).length, 3);
 });

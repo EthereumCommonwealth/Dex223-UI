@@ -1,4 +1,5 @@
 import type { LendingOrder, MarginPosition } from "@/app/[locale]/margin-trading/types";
+import { getMarginRevertCode } from "@/functions/marginRevert";
 import type { Currency } from "@/sdk_bi/entities/currency";
 
 /**
@@ -23,39 +24,45 @@ const isErc223Address = (address: string | undefined, token: Currency) => {
 };
 
 /**
- * How `positionClose` can be sent.
- *
- * With `autoWithdraw` the contract also transfers the remaining assets to the position's owner, and
- * the whole close reverts, without a reason, when that wallet can't receive one of them. Without it
- * the position closes and the assets wait in the contract for `positionWithdraw`.
- *
- * Holdings other than the base asset can be sold into it to cover the debt, so with an ERC-223 base
- * asset the owner can be sent ERC-223 even when the position holds none of it now.
- *
  * The liquidation fee always goes to whoever closes, so an ERC-223 fee that wallet can't receive
  * leaves no way to close from it.
  */
-export function getPositionClosePayout(
-  position: Pick<MarginPosition, "assets" | "assetAddresses"> & {
-    order: Pick<
-      LendingOrder,
-      "liquidationRewardAsset" | "liquidationRewardAddress" | "baseAsset" | "baseAssetAddress"
-    >;
-  },
-  { ownerCanReceive, closerCanReceive }: { ownerCanReceive: boolean; closerCanReceive: boolean },
-): { autoWithdraw: boolean; feeBlocked: boolean } {
-  const { order } = position;
-  const saleCanPayErc223 =
-    isErc223Address(order.baseAssetAddress, order.baseAsset) &&
-    position.assetAddresses.some(({ balance }) => balance > 0n);
+export function isClosingFeeBlocked(
+  order: Pick<LendingOrder, "liquidationRewardAsset" | "liquidationRewardAddress">,
+  closerCanReceive: boolean,
+): boolean {
+  return (
+    isErc223Address(order.liquidationRewardAddress, order.liquidationRewardAsset) &&
+    !closerCanReceive
+  );
+}
 
-  return {
-    autoWithdraw:
-      ownerCanReceive || !(saleCanPayErc223 || positionWithdrawDeliversErc223(position)),
-    feeBlocked:
-      isErc223Address(order.liquidationRewardAddress, order.liquidationRewardAsset) &&
-      !closerCanReceive,
-  };
+type Simulation = { status: "pending" | "error" | "success"; error: unknown };
+
+/** A revert without one of the margin module's codes, not a failed request. */
+export const isUnexplainedRevert = ({ status, error }: Simulation) =>
+  status === "error" &&
+  !getMarginRevertCode(error) &&
+  /revert/i.test((error as Error | null)?.message ?? "");
+
+/**
+ * How to send `positionClose`, from simulating it both ways.
+ *
+ * With `autoWithdraw` the contract also transfers the remaining assets to the position's owner, and
+ * the whole close reverts, without a reason, when that wallet can't receive one of them (ERC-223 to
+ * a smart account). Without it the position closes and the assets wait in the contract for
+ * `positionWithdraw`. The contract is asked, because which assets are left depends on what it sells
+ * to cover the debt.
+ *
+ * `undefined` until that is known.
+ */
+export function pickAutoWithdraw(
+  withdrawing: Simulation,
+  keeping: Simulation,
+): boolean | undefined {
+  if (withdrawing.status === "pending") return undefined;
+  if (!isUnexplainedRevert(withdrawing)) return true;
+  return keeping.status === "pending" ? undefined : keeping.status !== "success";
 }
 
 /** Amounts per on-chain address, as the currencies the dialog shows; both forms of a token add up. */
