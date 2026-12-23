@@ -10,6 +10,7 @@ import { useRefreshDepositsDataStore } from "@/app/[locale]/portfolio/components
 import { NONFUNGIBLE_POSITION_MANAGER_ABI } from "@/config/abis/nonfungiblePositionManager";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { IIFE } from "@/functions/iife";
+import { waitForSentTransaction } from "@/functions/waitForSentTransaction";
 import useDeepEffect from "@/hooks/useDeepEffect";
 import addToast from "@/other/toast";
 import { Currency } from "@/sdk_bi/entities/currency";
@@ -147,10 +148,12 @@ export default function useWithdraw({
         return;
       }
 
+      const amount = customAmount ?? amountToWithdraw;
+      // The contract reads a zero amount as "withdraw the whole deposit".
+      if (!params || amount === BigInt(0)) return;
+
       setStatus(AllowanceStatus.PENDING);
 
-      if (!token || !params) return;
-      const amount = customAmount ?? amountToWithdraw;
       const [tokenAddress, recipient] = params.args;
       const withdrawParams = {
         ...params,
@@ -169,14 +172,16 @@ export default function useWithdraw({
 
         const hash = await walletClient.writeContract(request);
         isSent = true;
+        setHash(hash);
+        setStatus(AllowanceStatus.LOADING);
 
+        // Only Speed Up needs the nonce. Without it the withdrawal still belongs in the history.
         const transaction = await getTransactionWithRetries({
           hash,
           publicClient,
-        });
-        setHash(hash);
+        }).catch(() => undefined);
 
-        const nonce = transaction.nonce;
+        const nonce = transaction?.nonce;
 
         addRecentTransaction(
           {
@@ -202,31 +207,27 @@ export default function useWithdraw({
           address,
         );
 
-        if (hash) {
-          setStatus(AllowanceStatus.LOADING);
-          const receipt = await publicClient.waitForTransactionReceipt({ hash });
+        const receipt = await waitForSentTransaction({ hash, publicClient });
 
-          // A reverted transaction still produces a receipt; without checking it a
-          // failed withdrawal was shown to the user as successful.
-          if (receipt.status !== "success") {
-            setStatus(AllowanceStatus.INITIAL);
-            addToast("Withdraw failed", "error");
-            return;
-          }
-
-          setStatus(AllowanceStatus.SUCCESS);
-          setRefreshDepositsTrigger(true);
-        }
-      } catch (e) {
-        console.log(e);
-        if (isSent) {
-          // Broadcast already, so it can still be mined. Offering Withdraw again could take the
-          // amount out twice.
-          setStatus(AllowanceStatus.LOADING);
+        // A reverted transaction still produces a receipt; without checking it a
+        // failed withdrawal was shown to the user as successful.
+        if (receipt.status !== "success") {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast("Withdraw failed", "error");
           return;
         }
+
+        setStatus(AllowanceStatus.SUCCESS);
+        setRefreshDepositsTrigger(true);
+      } catch (e) {
+        console.log(e);
         setStatus(AllowanceStatus.INITIAL);
-        addToast((e as any).toString(), "error");
+        addToast(
+          isSent
+            ? "Withdrawal sent but not confirmed. Check it in your wallet before withdrawing again."
+            : (e as any).toString(),
+          "error",
+        );
       }
     },
     [

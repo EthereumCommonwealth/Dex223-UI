@@ -1,7 +1,7 @@
 import Alert from "@repo/ui/alert";
 import Preloader from "@repo/ui/preloader";
 import { useTranslations } from "next-intl";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatUnits, parseUnits } from "viem";
 import { useAccount } from "wagmi";
 
@@ -78,16 +78,19 @@ export const RevokeDialog = () => {
   const [error, setError] = useState("");
 
   // The dialog stays mounted, so an amount typed for one token would still be there for the next.
-  // "Details" reopens it while a withdrawal is running: that amount has to stay.
+  // "Details" reopens it for the withdrawal that is running: only then the amount has to stay.
+  const target = `${token?.address0}-${contractAddress}-${standard}`;
+  const lastTarget = useRef(target);
   useEffect(() => {
     const isRunning = [AllowanceStatus.PENDING, AllowanceStatus.LOADING].includes(
       useRevokeStatusStore.getState().status,
     );
-    if (isOpen && !isRunning) {
+    if (lastTarget.current !== target || (isOpen && !isRunning)) {
       setLocalValue(undefined);
       setError("");
     }
-  }, [isOpen]);
+    lastTarget.current = target;
+  }, [isOpen, target]);
 
   const updateValue = useCallback(
     (value: string) => {

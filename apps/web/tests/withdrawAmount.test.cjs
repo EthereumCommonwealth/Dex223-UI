@@ -22,7 +22,7 @@ function handlerSource() {
   }).outputText;
 }
 
-async function withdraw(typed, { waitFails = false, walletRejects = false } = {}) {
+async function withdraw(typed, { neverConfirms = false, walletRejects = false, noDetails = false } = {}) {
   const sent = { statuses: [], toasts: 0 };
   const deps = {
     amountToWithdraw: DEPOSITED,
@@ -34,10 +34,6 @@ async function withdraw(typed, { waitFails = false, walletRejects = false } = {}
     publicClient: {
       estimateContractGas: async (p) => ((sent.estimated = p.args), 50_000n),
       simulateContract: async (p) => ({ request: p }),
-      waitForTransactionReceipt: async () => {
-        if (waitFails) throw new Error("timed out");
-        return { status: "success" };
-      },
     },
     walletClient: {
       writeContract: async (p) => {
@@ -50,11 +46,18 @@ async function withdraw(typed, { waitFails = false, walletRejects = false } = {}
     gasSettings: {},
     gasModel: 0,
     setStatus: (s) => sent.statuses.push(s),
-    setHash: () => {},
+    setHash: (h) => (sent.hash = h),
     setRefreshDepositsTrigger: () => {},
     addRecentTransaction: (tx) => (sent.recent = tx),
     addToast: () => sent.toasts++,
-    getTransactionWithRetries: async () => ({ nonce: 1 }),
+    getTransactionWithRetries: async () => {
+      if (noDetails) throw new Error("Transaction not found after retries.");
+      return { nonce: 1 };
+    },
+    waitForSentTransaction: async () => {
+      if (neverConfirms) throw new Error("timed out");
+      return { status: "success" };
+    },
     stringifyObject: (o) => o,
     getAbiItem: () => ({}),
     formatUnits: (v) => v.toString(),
@@ -80,15 +83,59 @@ test("without a typed amount the whole deposit is withdrawn", async () => {
   assert.deepEqual(sent.written, [TOKEN, USER, DEPOSITED]);
 });
 
-test("zero never turns into the whole deposit", async () => {
+test("zero sends nothing: the contract would withdraw the whole deposit", async () => {
   const sent = await withdraw(0n);
-  assert.deepEqual(sent.written, [TOKEN, USER, 0n]);
+  assert.equal(sent.written, undefined);
+  assert.deepEqual(sent.statuses, []);
 });
 
-test("a sent withdrawal that is not confirmed in time does not offer Withdraw again", async () => {
-  const sent = await withdraw(10n, { waitFails: true });
-  assert.equal(sent.statuses.at(-1), "loading");
-  assert.ok(!sent.statuses.includes("initial"));
+test("a sent withdrawal keeps its hash and history when the node does not return it", async () => {
+  const sent = await withdraw(10n, { noDetails: true });
+  assert.equal(sent.hash, "0xhash");
+  assert.equal(sent.recent.hash, "0xhash");
+  assert.equal(sent.recent.nonce, undefined);
+  assert.equal(sent.statuses.at(-1), "success");
+});
+
+test("a withdrawal that is never confirmed ends with a message, not an endless spinner", async () => {
+  const sent = await withdraw(10n, { neverConfirms: true });
+  assert.deepEqual(sent.statuses, ["pending", "loading", "initial"]);
+  assert.equal(sent.toasts, 1);
+});
+
+function waitForSentTransaction() {
+  const source = fs.readFileSync(path.join(__dirname, "../functions/waitForSentTransaction.ts"), "utf8");
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  const exported = {};
+  new Function("exports", "console", outputText)(exported, { log: () => {} });
+  return exported.waitForSentTransaction;
+}
+
+test("an RPC error while waiting does not end the wait", async () => {
+  let calls = 0;
+  const publicClient = {
+    waitForTransactionReceipt: async () => {
+      if (++calls < 3) throw new Error("RPC down");
+      return { status: "success" };
+    },
+  };
+  const receipt = await waitForSentTransaction()({ hash: "0x1", publicClient, retryDelay: 1 });
+  assert.equal(receipt.status, "success");
+  assert.equal(calls, 3);
+});
+
+test("the wait gives up in the end", async () => {
+  const publicClient = {
+    waitForTransactionReceipt: async () => {
+      throw new Error("timed out");
+    },
+  };
+  await assert.rejects(
+    waitForSentTransaction()({ hash: "0x1", publicClient, retryDelay: 1, giveUpAfter: 20 }),
+    /timed out/,
+  );
 });
 
 test("a rejected request can be tried again", async () => {

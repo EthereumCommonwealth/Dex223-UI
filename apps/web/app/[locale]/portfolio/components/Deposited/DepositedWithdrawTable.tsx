@@ -275,7 +275,18 @@ const WithdrawMobileTableItem = ({
 }) => {
   const chainId = useCurrentChainId();
   const { address } = useAccount();
+  const { status: revokeStatus } = useRevokeStatusStore();
+  const dialog = useRevokeDialogStatusStore();
   const t = useTranslations("Portfolio");
+
+  // One at a time. The running one stays tappable: it reopens its own dialog.
+  const isOtherRunning =
+    [AllowanceStatus.PENDING, AllowanceStatus.LOADING].includes(revokeStatus) &&
+    !(
+      dialog.token?.address0 === deposite.token.address0 &&
+      dialog.contractAddress === deposite.contractAddress &&
+      dialog.standard === (isRevoke ? Standard.ERC20 : Standard.ERC223)
+    );
 
   return (
     <>
@@ -318,6 +329,7 @@ const WithdrawMobileTableItem = ({
               variant={ButtonVariant.CONTAINED}
               colorScheme={ButtonColor.LIGHT_GREEN}
               size={ButtonSize.MEDIUM}
+              disabled={isOtherRunning}
               onClick={() => {
                 onClick();
               }}
