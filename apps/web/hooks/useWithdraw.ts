@@ -10,6 +10,7 @@ import { useRefreshDepositsDataStore } from "@/app/[locale]/portfolio/components
 import { NONFUNGIBLE_POSITION_MANAGER_ABI } from "@/config/abis/nonfungiblePositionManager";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { IIFE } from "@/functions/iife";
+import { waitForSentTransaction } from "@/functions/waitForSentTransaction";
 import useDeepEffect from "@/hooks/useDeepEffect";
 import addToast from "@/other/toast";
 import { Currency } from "@/sdk_bi/entities/currency";
@@ -56,6 +57,7 @@ const useWithdrawParams = ({
 };
 
 const WITHDRAW_DEFAULT_GAS_LIMIT = BigInt(50000);
+const NONCE_LOOKUP_TIMEOUT = 5000;
 export function useWithdrawEstimatedGas({
   token,
   contractAddress,
@@ -147,29 +149,40 @@ export default function useWithdraw({
         return;
       }
 
+      const amount = customAmount ?? amountToWithdraw;
+      // The contract reads a zero amount as "withdraw the whole deposit".
+      if (!params || amount === BigInt(0)) return;
+
       setStatus(AllowanceStatus.PENDING);
 
-      if (!token || !params) return;
-      const amount = customAmount || amountToWithdraw;
+      const [tokenAddress, recipient] = params.args;
+      const withdrawParams = {
+        ...params,
+        args: [tokenAddress, recipient, amount] as [Address, Address, bigint],
+      };
       try {
-        const estimatedGas = await publicClient.estimateContractGas(params);
+        const estimatedGas = await publicClient.estimateContractGas(withdrawParams);
         const gasToUse = customGasLimit ? customGasLimit : estimatedGas + BigInt(10000); // set custom gas here if user changed it
 
         const { request } = await publicClient.simulateContract({
-          ...params,
+          ...withdrawParams,
           ...gasSettings,
           gas: gasToUse,
         });
 
         const hash = await walletClient.writeContract(request);
-
-        const transaction = await getTransactionWithRetries({
-          hash,
-          publicClient,
-        });
         setHash(hash);
+        setStatus(AllowanceStatus.LOADING);
 
-        const nonce = transaction.nonce;
+        // Only Speed Up needs the nonce, and the lookup can take minutes. The withdrawal belongs in the
+        // history without it too.
+        const lookup = getTransactionWithRetries({ hash, publicClient }).catch(() => undefined);
+        const transaction = await Promise.race([
+          lookup,
+          new Promise<undefined>((resolve) => setTimeout(resolve, NONCE_LOOKUP_TIMEOUT)),
+        ]);
+
+        const nonce = transaction?.nonce;
 
         addRecentTransaction(
           {
@@ -181,7 +194,7 @@ export default function useWithdraw({
               gas: gasToUse.toString(),
             },
             params: {
-              ...stringifyObject(params),
+              ...stringifyObject(withdrawParams),
               abi: [getAbiItem({ name: "withdraw", abi: NONFUNGIBLE_POSITION_MANAGER_ABI })],
             },
             title: {
@@ -194,22 +207,56 @@ export default function useWithdraw({
           },
           address,
         );
-
-        if (hash) {
-          setStatus(AllowanceStatus.LOADING);
-          const receipt = await publicClient.waitForTransactionReceipt({ hash });
-
-          // A reverted transaction still produces a receipt; without checking it a
-          // failed withdrawal was shown to the user as successful.
-          if (receipt.status !== "success") {
-            setStatus(AllowanceStatus.INITIAL);
-            addToast("Withdraw failed", "error");
-            return;
-          }
-
-          setStatus(AllowanceStatus.SUCCESS);
-          setRefreshDepositsTrigger(true);
+        if (nonce === undefined) {
+          lookup.then((found) => {
+            if (!found) return;
+            useRecentTransactionsStore
+              .getState()
+              .updateTransactionNonce(hash, found.nonce, address);
+          });
         }
+
+        // A speed-up or cancellation replaces the hash in the history and keeps the first as the id.
+        const getEntry = () =>
+          useRecentTransactionsStore.getState().transactions[address]?.find((tx) => tx.id === hash);
+        // It can happen more than once, and any of them can be the one that is mined.
+        const replacements = new Map<Address, "repriced" | "cancelled" | undefined>([
+          [hash, undefined],
+        ]);
+        const receipt = await waitForSentTransaction({
+          getHashes: () => {
+            const entry = getEntry();
+            if (entry && entry.hash !== hash) replacements.set(entry.hash, entry.replacement);
+            return [...replacements.keys()];
+          },
+          publicClient,
+        });
+
+        if (!receipt) {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast(
+            "Withdrawal sent but not confirmed. Check it in your wallet before withdrawing again.",
+            "error",
+          );
+          return;
+        }
+
+        if (replacements.get(receipt.transactionHash) === "cancelled") {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast("Withdrawal canceled", "info");
+          return;
+        }
+
+        // A reverted transaction still produces a receipt; without checking it a
+        // failed withdrawal was shown to the user as successful.
+        if (receipt.status !== "success") {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast("Withdraw failed", "error");
+          return;
+        }
+
+        setStatus(AllowanceStatus.SUCCESS);
+        setRefreshDepositsTrigger(true);
       } catch (e) {
         console.log(e);
         setStatus(AllowanceStatus.INITIAL);

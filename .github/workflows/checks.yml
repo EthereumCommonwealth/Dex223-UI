@@ -155,6 +155,11 @@ jobs:
         working-directory: apps/web
         run: node tests/usdtApproval.test.cjs
 
+      - name: Withdraw amount regressions
+        if: matrix.app == 'web'
+        working-directory: apps/web
+        run: node tests/withdrawAmount.test.cjs
+
       - name: Token trust regressions
         if: matrix.app == 'web'
         working-directory: apps/web

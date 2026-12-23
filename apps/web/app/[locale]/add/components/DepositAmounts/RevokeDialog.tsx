@@ -1,7 +1,7 @@
 import Alert from "@repo/ui/alert";
 import Preloader from "@repo/ui/preloader";
 import { useTranslations } from "next-intl";
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { formatUnits, parseUnits } from "viem";
 import { useAccount } from "wagmi";
 
@@ -76,6 +76,22 @@ export const RevokeDialog = () => {
   const revokeHandler = standard === Standard.ERC20 ? rHandler : withdrawHandler;
 
   const [error, setError] = useState("");
+
+  // The dialog stays mounted, so an amount typed for one token would still be there for the next.
+  // "Details" reopens it for the withdrawal that is running: only then the amount has to stay.
+  const target = `${token?.address0}-${contractAddress}-${standard}`;
+  const lastTarget = useRef(target);
+  useEffect(() => {
+    const isRunning = [AllowanceStatus.PENDING, AllowanceStatus.LOADING].includes(
+      useRevokeStatusStore.getState().status,
+    );
+    if (lastTarget.current !== target || (isOpen && !isRunning)) {
+      setLocalValue(undefined);
+      setError("");
+    }
+    lastTarget.current = target;
+  }, [isOpen, target]);
+
   const updateValue = useCallback(
     (value: string) => {
       setLocalValue(value);
@@ -129,7 +145,7 @@ export const RevokeDialog = () => {
 
   const recentTransaction = useMemo(() => {
     if (currentHash && accountAddress) {
-      const txs = transactions[accountAddress];
+      const txs = transactions[accountAddress] ?? [];
       for (let tx of txs) {
         if (tx.hash === currentHash) {
           return tx;
@@ -137,6 +153,9 @@ export const RevokeDialog = () => {
       }
     }
   }, [accountAddress, currentHash, transactions]);
+
+  // Speeding up needs the nonce, which the node may not have returned yet.
+  const canSpeedUp = recentTransaction?.nonce !== undefined && status === AllowanceStatus.LOADING;
 
   const { isAdvanced, setIsAdvanced } = useRevokeGasModeStore();
 
@@ -185,7 +204,7 @@ export const RevokeDialog = () => {
               </div>
               <div className="flex items-center gap-2 justify-end ml-2 ">
                 {/* Speed Up button */}
-                {recentTransaction && status === AllowanceStatus.LOADING && (
+                {canSpeedUp && (
                   <Button
                     className="relative hidden md:block"
                     colorScheme={ButtonColor.LIGHT_GREEN}
@@ -220,7 +239,7 @@ export const RevokeDialog = () => {
             </div>
 
             {/* Speed Up button - on Mobile */}
-            {recentTransaction && status === AllowanceStatus.LOADING && (
+            {canSpeedUp && (
               <Button
                 className="relative md:hidden rounded-5"
                 fullWidth
