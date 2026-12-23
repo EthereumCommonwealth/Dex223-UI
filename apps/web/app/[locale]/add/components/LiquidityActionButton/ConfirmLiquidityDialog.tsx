@@ -18,6 +18,7 @@ import Button, { ButtonColor } from "@/components/buttons/Button";
 import IconButton from "@/components/buttons/IconButton";
 import { FEE_AMOUNT_DETAIL } from "@/config/constants/liquidityFee";
 import { clsxMerge } from "@/functions/clsxMerge";
+import { depositStepAmount } from "@/functions/depositStepAmount";
 import { formatFloat } from "@/functions/formatFloat";
 import { getChainSymbol } from "@/functions/getChainSymbol";
 import getExplorerLink, { ExplorerLinkType } from "@/functions/getExplorerLink";
@@ -147,7 +148,7 @@ const ApproveDialog = ({
       transaction: approveTransactions.depositA
         ? {
             ...approveTransactions.depositA,
-            amount: approveTransactions.depositA.amount - (currentDepositA || BigInt(0)),
+            amount: depositStepAmount(approveTransactions.depositA.amount, currentDepositA),
           }
         : undefined,
       standard: Standard.ERC223,
@@ -162,7 +163,7 @@ const ApproveDialog = ({
       transaction: approveTransactions.depositB
         ? {
             ...approveTransactions.depositB,
-            amount: approveTransactions.depositB.amount - (currentDepositB || BigInt(0)),
+            amount: depositStepAmount(approveTransactions.depositB.amount, currentDepositB),
           }
         : undefined,
       standard: Standard.ERC223,
