@@ -160,6 +160,11 @@ jobs:
         working-directory: apps/web
         run: node tests/usdtApproval.test.cjs
 
+      - name: Remove liquidity transaction record regressions
+        if: matrix.app == 'web'
+        working-directory: apps/web
+        run: node tests/removeLiquidityTxRecord.test.cjs
+
       - name: Withdraw amount regressions
         if: matrix.app == 'web'
         working-directory: apps/web
