@@ -3,7 +3,7 @@ import clsx from "clsx";
 import { useTranslations } from "next-intl";
 import React, { useEffect, useMemo, useState } from "react";
 import { formatEther, formatGwei, formatUnits, isAddress } from "viem";
-import { useAccount, useSimulateContract } from "wagmi";
+import { useAccount, useBytecode, useSimulateContract } from "wagmi";
 
 import { useOpenMarginSwapForPosition } from "@/app/[locale]/margin-swap/hooks/useOpenMarginSwapForPosition";
 import MarginGasSettings from "@/app/[locale]/margin-trading/components/MarginGasSettings";
@@ -44,7 +44,7 @@ import { isMarginDeployed } from "@/config/modules";
 import { IconName } from "@/config/types/IconName";
 import { formatFloat } from "@/functions/formatFloat";
 import { getMarginRevertCode } from "@/functions/marginRevert";
-import useCanReceiveERC223 from "@/hooks/useCanReceiveERC223";
+import useCanReceiveERC223, { isDelegatedCode } from "@/hooks/useCanReceiveERC223";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
 import { refreshMarginQueries } from "@/hooks/useMarginModuleApolloClient";
 import { MARGIN_TRADING_ADDRESS } from "@/sdk_bi/addresses";
@@ -227,7 +227,15 @@ export default function PositionCloseDialog({
     args: [BigInt(position.id), false],
     query: { ...simulationQuery, enabled: canSimulate && isUnexplainedRevert(withdrawing) },
   });
-  const decided = pickAutoWithdraw(withdrawing, keeping);
+  const { data: ownerCode, isPending: isOwnerCodePending } = useBytecode({
+    address: position.owner,
+    query: { enabled: isOpen },
+  });
+  const decided = pickAutoWithdraw(
+    withdrawing,
+    keeping,
+    isOwnerCodePending ? undefined : isDelegatedCode(ownerCode),
+  );
   const autoWithdraw = decided ?? true;
   const actionWithAssets = autoWithdraw
     ? ActionWithAssets.SEND_TO_ADDRESS

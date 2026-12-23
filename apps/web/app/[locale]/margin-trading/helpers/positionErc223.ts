@@ -54,15 +54,21 @@ export const isUnexplainedRevert = ({ status, error }: Simulation) =>
  * `positionWithdraw`. The contract is asked, because which assets are left depends on what it sells
  * to cover the debt.
  *
+ * That is only safe when the owner can make the wallet able to receive them later, by switching a
+ * smart account (EIP-7702) back. A contract wallet such as a Safe can't: its assets would be stuck,
+ * because a closed position can no longer be swapped either. Its close keeps failing instead.
+ *
  * `undefined` until that is known.
  */
 export function pickAutoWithdraw(
   withdrawing: Simulation,
   keeping: Simulation,
+  ownerCanSwitchBack: boolean | undefined,
 ): boolean | undefined {
   if (withdrawing.status === "pending") return undefined;
   if (!isUnexplainedRevert(withdrawing)) return true;
-  if (keeping.status === "pending") return undefined;
+  if (ownerCanSwitchBack === false) return true;
+  if (ownerCanSwitchBack === undefined || keeping.status === "pending") return undefined;
   // Sending the assets is known to fail, so only a close that fails the same way both times goes
   // back to it. After a failed request, or a margin code, the close itself reports the reason.
   return isUnexplainedRevert(keeping);

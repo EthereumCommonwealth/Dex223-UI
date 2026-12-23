@@ -17,7 +17,11 @@ new Function("require", "module", "exports", outputText)(
   mod,
   mod.exports,
 );
-const { isClosingFeeBlocked, pickAutoWithdraw, toAssetAmounts } = mod.exports;
+const { isClosingFeeBlocked, toAssetAmounts } = mod.exports;
+
+// An EIP-7702 owner unless said otherwise.
+const pickAutoWithdraw = (withdrawing, keeping, ownerCanSwitchBack = true) =>
+  mod.exports.pickAutoWithdraw(withdrawing, keeping, ownerCanSwitchBack);
 
 const token = (n) => ({ wrapped: { address0: `0xA${n}`, address1: `0xB${n}` } });
 const revert = (message) => ({ status: "error", error: new Error(message) });
@@ -49,6 +53,16 @@ test("a failed second request does not go back to the close that is known to fai
     pickAutoWithdraw(revert("execution reverted"), revert("execution reverted: MM31")),
     false,
   );
+});
+
+test("a contract wallet that can never receive them does not leave its assets behind", () => {
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), success, false), true);
+});
+
+test("nothing is chosen while the owner's account type is unknown", () => {
+  const { pickAutoWithdraw: pick } = mod.exports;
+  assert.equal(pick(revert("execution reverted"), success, undefined), undefined);
+  assert.equal(pick(success, pending, undefined), true);
 });
 
 test("an ERC-223 liquidation fee blocks a closer that can't receive it", () => {
