@@ -14,7 +14,6 @@ import usePositionClose from "@/app/[locale]/margin-trading/position/[id]/hooks/
 import usePositionStatus from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionStatus";
 import {
   PositionCloseStatus,
-  SubmittedClose,
   usePositionCloseStatusStore,
   useSubmittedCloseStore,
 } from "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore";
@@ -76,22 +75,24 @@ const closePositionSteps: OperationStepConfig[] = [
 
 function PositionCloseActionButton({
   position,
-  close,
+  status,
+  autoWithdraw,
   feeBlocked,
 }: {
   position: MarginPosition;
-  close: SubmittedClose;
+  status: PositionCloseStatus;
+  autoWithdraw: boolean;
   feeBlocked: boolean;
 }) {
   const t = useTranslations("Margin");
   const tSwap = useTranslations("Swap");
   const { handlePositionClose } = usePositionClose({
     position,
-    autoWithdraw: close.autoWithdraw,
+    autoWithdraw,
   });
-  const setSubmitted = useSubmittedCloseStore((s) => s.setSubmitted);
+  const submitted = useSubmittedCloseStore((s) => s.submitted);
 
-  const { status, positionCloseHash } = usePositionCloseStatusStore();
+  const { positionCloseHash } = usePositionCloseStatusStore();
 
   if (status !== PositionCloseStatus.INITIAL) {
     return (
@@ -101,7 +102,15 @@ function PositionCloseActionButton({
             key={index}
             iconName={step.iconName}
             hash={[positionCloseHash][index]}
-            statusTextMap={step.textMap}
+            statusTextMap={
+              submitted?.autoWithdraw === false
+                ? {
+                    ...step.textMap,
+                    [OperationStepStatus.OPERATION_COMPLETED]:
+                      step.textMap[OperationStepStatus.STEP_COMPLETED],
+                  }
+                : step.textMap
+            }
             status={operationStatusToStepStatus({
               currentStatus: status,
               orderedSteps: closePositionSteps.flatMap((s) => [s.pending, s.loading, s.error]),
@@ -130,13 +139,7 @@ function PositionCloseActionButton({
   }
 
   return (
-    <Button
-      onClick={() => {
-        setSubmitted(close);
-        handlePositionClose();
-      }}
-      fullWidth
-    >
+    <Button onClick={() => handlePositionClose()} fullWidth>
       {t("close_margin_position")}
     </Button>
   );
@@ -159,8 +162,10 @@ export default function PositionCloseDialog({
   const t = useTranslations("Margin");
   const { address } = useAccount();
   const openMarginSwap = useOpenMarginSwapForPosition();
-  const { status } = usePositionCloseStatusStore();
+  const { status: lastStatus } = usePositionCloseStatusStore();
   const submitted = useSubmittedCloseStore((s) => s.submitted);
+  // The store holds the last submitted close, which can be another position's.
+  const status = submitted?.positionId === position.id ? lastStatus : PositionCloseStatus.INITIAL;
 
   // A finished close is cleared when the dialog closes, so the next one starts fresh and a failed
   // close can be tried again.
@@ -241,15 +246,6 @@ export default function PositionCloseDialog({
 
     return autoWithdraw ? result : result.filter(({ balance }) => balance);
   }, [position, expectedBalance, autoWithdraw]);
-
-  const close: SubmittedClose = {
-    autoWithdraw,
-    assets: (positionOwnerReceive ?? []).map(({ asset, balance }) => ({
-      asset,
-      balance: balance ?? 0n,
-    })),
-  };
-  const result = submitted ?? close;
 
   // positionClose sells the position's other holdings until the debt is covered
   // (Dex223MarginModule.positionClose -> _settle), for the borrower and for the lender after
@@ -464,13 +460,14 @@ export default function PositionCloseDialog({
               )}
               <PositionCloseActionButton
                 position={position}
-                close={close}
+                status={status}
+                autoWithdraw={autoWithdraw}
                 feeBlocked={feeBlocked}
               />
             </div>
             {isFinalStatus && status === PositionCloseStatus.SUCCESS && (
               <>
-                {!result.autoWithdraw && (
+                {!submitted?.autoWithdraw && (
                   <div className="mt-4">
                     <Alert
                       type="info"
@@ -478,30 +475,34 @@ export default function PositionCloseDialog({
                     />
                   </div>
                 )}
-                <div className="pt-4 px-5 pb-5 bg-tertiary-bg rounded-3 mt-4">
-                  <InputLabel
-                    label={result.autoWithdraw ? t("you_received") : t("remaining_in_contract")}
-                    inputSize={InputSize.LARGE}
-                    tooltipText={
-                      result.autoWithdraw
-                        ? t("you_received_tooltip")
-                        : t("will_stay_in_contract_tooltip")
-                    }
-                  />
-                  <div className="flex flex-wrap gap-2 bg-quaternary-bg rounded-3 p-2">
-                    {result.assets.map(({ asset, balance }) => (
-                      <div
-                        key={asset.wrapped.address0}
-                        className="border border-primary-border py-1 px-2 rounded-2"
-                      >
-                        <span className="text-primary-text">
-                          {formatFloat(formatUnits(balance, asset.decimals))}
-                        </span>{" "}
-                        {asset.symbol}
-                      </div>
-                    ))}
+                {!!submitted?.assets?.length && (
+                  <div className="pt-4 px-5 pb-5 bg-tertiary-bg rounded-3 mt-4">
+                    <InputLabel
+                      label={
+                        submitted.autoWithdraw ? t("you_received") : t("remaining_in_contract")
+                      }
+                      inputSize={InputSize.LARGE}
+                      tooltipText={
+                        submitted.autoWithdraw
+                          ? t("you_received_tooltip")
+                          : t("will_stay_in_contract_tooltip")
+                      }
+                    />
+                    <div className="flex flex-wrap gap-2 bg-quaternary-bg rounded-3 p-2">
+                      {submitted.assets.map(({ asset, balance }) => (
+                        <div
+                          key={asset.wrapped.address0}
+                          className="border border-primary-border py-1 px-2 rounded-2"
+                        >
+                          <span className="text-primary-text">
+                            {formatFloat(formatUnits(balance, asset.decimals))}
+                          </span>{" "}
+                          {asset.symbol}
+                        </div>
+                      ))}
+                    </div>
                   </div>
-                </div>
+                )}
                 <div className="mt-4">
                   <SwapDetailsRow
                     tooltipText={t("paid_back_to_lender_tooltip")}

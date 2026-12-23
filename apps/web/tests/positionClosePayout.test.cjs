@@ -11,13 +11,18 @@ const { outputText } = ts.transpileModule(
 );
 const mod = { exports: {} };
 new Function("require", "module", "exports", outputText)(require, mod, mod.exports);
-const { getPositionClosePayout } = mod.exports;
+const { getPositionClosePayout, toAssetAmounts } = mod.exports;
 
 const token = (n) => ({ wrapped: { address0: `0xA${n}`, address1: `0xB${n}` } });
-const position = (address, { balance = 5n, fee = "0xA2" } = {}) => ({
+const position = (address, { balance = 5n, fee = "0xA2", base = "0xA3" } = {}) => ({
   assets: [token(1)],
   assetAddresses: [{ address, balance }],
-  order: { liquidationRewardAsset: token(2), liquidationRewardAddress: fee },
+  order: {
+    liquidationRewardAsset: token(2),
+    liquidationRewardAddress: fee,
+    baseAsset: token(3),
+    baseAssetAddress: base,
+  },
 });
 const smart = { ownerCanReceive: false, closerCanReceive: false };
 const standard = { ownerCanReceive: true, closerCanReceive: true };
@@ -39,6 +44,34 @@ test("a smart account closes and leaves ERC-223 assets in the contract", () => {
 test("ERC-20 assets, or an empty ERC-223 balance, are still sent to a smart account", () => {
   assert.equal(getPositionClosePayout(position("0xa1"), smart).autoWithdraw, true);
   assert.equal(getPositionClosePayout(position("0xb1", { balance: 0n }), smart).autoWithdraw, true);
+});
+
+test("an ERC-223 base asset can be paid out after a sale, so it stays in the contract too", () => {
+  assert.equal(getPositionClosePayout(position("0xa1", { base: "0xb3" }), smart).autoWithdraw, false);
+  assert.equal(
+    getPositionClosePayout(position("0xa1", { base: "0xb3" }), standard).autoWithdraw,
+    true,
+  );
+});
+
+test("the result adds up both forms of a token and skips empty balances", () => {
+  const native = { isNative: true, wrapped: token(4).wrapped };
+  const amounts = toAssetAmounts(
+    [
+      { address: "0xa1", amount: 2n },
+      { address: "0xb1", amount: 3n },
+      { address: "0xa2", amount: 0n },
+      { address: "0x0000000000000000000000000000000000000000", amount: 7n },
+    ],
+    [token(1), token(2), native],
+  );
+  assert.deepEqual(
+    amounts.map(({ asset, balance }) => [asset.wrapped.address0, balance]),
+    [
+      ["0xA1", 5n],
+      ["0xA4", 7n],
+    ],
+  );
 });
 
 test("the owner's wallet decides about the assets, the closer's about the fee", () => {

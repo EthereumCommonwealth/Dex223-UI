@@ -25,12 +25,15 @@ export const usePositionCloseStatusStore = createOperationStatusStore({
 });
 
 /**
- * What the close was sent with. The result view reads this, because the position reloads and the
- * wallet can change once the close is mined.
+ * The close the status above belongs to. The result view reads this, because the position reloads
+ * and the wallet can change once the close is mined. `assets` is what the chain reports after it:
+ * sent to the wallet that closed, or left in the contract without `autoWithdraw`. Undefined when
+ * that could not be read.
  */
 export type SubmittedClose = {
+  positionId: number;
   autoWithdraw: boolean;
-  assets: { asset: Currency; balance: bigint }[];
+  assets?: { asset: Currency; balance: bigint }[];
 };
 
 export const useSubmittedCloseStore = create<{
