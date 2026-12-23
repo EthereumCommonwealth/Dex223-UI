@@ -258,7 +258,7 @@
   "RecentTransactions": {
     "transactions": "Transactions",
     "recorded_transactions_will_be_displayed_here": "Les transactions envoyées depuis ce navigateur apparaîtront ici",
-    "history_scope": "Échanges, liquidité et frais perçus de ce compte sur {network}, ainsi que tout ce qui a été envoyé depuis ce navigateur.",
+    "history_scope": "Échanges, liquidité et frais perçus de ce compte sur {network}, ainsi que tout ce qui a été envoyé depuis ce navigateur. Certaines activités n’apparaissent que sur l’explorateur de blocs.",
     "history_unsupported": "L’historique du compte n’est pas encore disponible sur {network}. Seules les transactions envoyées depuis ce navigateur sont affichées.",
     "history_error": "Impossible de charger l’activité de ce compte. Seules les transactions envoyées depuis ce navigateur sont affichées.",
     "history_refresh_error": "Impossible d’actualiser l’activité de ce compte. Les transactions les plus récentes peuvent manquer.",

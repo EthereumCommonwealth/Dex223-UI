@@ -258,7 +258,7 @@
   "RecentTransactions": {
     "transactions": "交易记录",
     "recorded_transactions_will_be_displayed_here": "从此浏览器发送的交易将显示在此处",
-    "history_scope": "此账户在 {network} 上的兑换、流动性和已领取的手续费，以及从此浏览器发送的所有交易。",
+    "history_scope": "此账户在 {network} 上的兑换、流动性和已领取的手续费，以及从此浏览器发送的所有交易。部分活动仅可在区块浏览器中查看。",
     "history_unsupported": "{network} 暂不支持账户历史记录。仅显示从此浏览器发送的交易。",
     "history_error": "无法加载此账户的活动。仅显示从此浏览器发送的交易。",
     "history_refresh_error": "无法刷新此账户的活动。最新交易可能未显示。",

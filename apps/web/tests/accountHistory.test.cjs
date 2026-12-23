@@ -30,6 +30,7 @@ const event = (hash, timestamp, token0, amount0, token1, amount1, extra = {}) =>
   amount0,
   amount1,
   recipient: ACCOUNT,
+  pool: { id: "0xb001" },
   transaction: { id: hash, collects: [] },
   ...extra,
 });
@@ -89,6 +90,8 @@ test("only swaps that pay the account are its swaps", () => {
   assert.equal(count([swap("0xACC0")]), 1);
   // Ether out: the router receives the wrapped token and unwraps it for the account.
   assert.equal(count([swap(ROUTER)]), 1);
+  // An ERC-223 token sold for ether: the pool swaps to itself and unwraps for the account.
+  assert.equal(count([swap("0xB001")]), 1);
   // A route's first pool pays the router; the last one pays the account or the margin module.
   const hop = event("0x1", 1, USDC, "4000", D223, "-900", { recipient: ROUTER });
   const last = (recipient) =>

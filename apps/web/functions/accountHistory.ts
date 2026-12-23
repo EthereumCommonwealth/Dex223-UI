@@ -29,7 +29,7 @@ type SubgraphCollect = Pick<SubgraphEvent, "logIndex" | "amount0" | "amount1"> &
 };
 
 export type AccountHistoryData = {
-  swaps: (SubgraphEvent & { recipient: string; transaction: { id: string } })[];
+  swaps: (SubgraphEvent & Pick<Swap, "recipient" | "pool"> & { transaction: { id: string } })[];
   mints: (SubgraphEvent & { transaction: { id: string } })[];
   // `amount` is the liquidity burned. Collecting fees burns 0 to update them first, and that burn is
   // the only event that ties a fee collection to the account (Collect has no `origin`).
@@ -53,7 +53,7 @@ export type AccountHistoryRow = {
 };
 
 type Movement = Pick<SubgraphEvent, "logIndex" | "token0" | "token1" | "amount0" | "amount1">;
-type Swap = Movement & { recipient: string };
+type Swap = Movement & { recipient: string; pool: { id: string } };
 
 const byLogIndex = (a: Movement, b: Movement) => Number(a.logIndex ?? 0) - Number(b.logIndex ?? 0);
 
@@ -90,8 +90,10 @@ function swapEnds(swaps: Swap[], ownRecipients: readonly string[]) {
     const zeroIn = Number(s.amount0) > 0 || Number(s.amount1) < 0;
     const side0 = { token: s.token0, amount: s.amount0.replace("-", "") };
     const side1 = { token: s.token1, amount: s.amount1.replace("-", "") };
-    const { recipient } = s;
-    return zeroIn ? { paid: side0, got: side1, recipient } : { paid: side1, got: side0, recipient };
+    // Selling an ERC-223 token for ether pays the pool itself, which unwraps it for the account.
+    const recipient = s.recipient.toLowerCase();
+    const isOwn = ownRecipients.includes(recipient) || recipient === s.pool.id.toLowerCase();
+    return zeroIn ? { paid: side0, got: side1, isOwn } : { paid: side1, got: side0, isOwn };
   });
   const paidIds = new Set(legs.map((l) => l.paid.token.id));
   const gotIds = new Set(legs.map((l) => l.got.token.id));
@@ -103,9 +105,7 @@ function swapEnds(swaps: Swap[], ownRecipients: readonly string[]) {
   const tokenOut = (
     [...legs].reverse().find((l) => !paidIds.has(l.got.token.id)) ?? legs[legs.length - 1]
   ).got.token;
-  const paysAccount = legs
-    .filter((l) => l.got.token.id === tokenOut.id)
-    .every((l) => ownRecipients.includes(l.recipient.toLowerCase()));
+  const paysAccount = legs.filter((l) => l.got.token.id === tokenOut.id).every((l) => l.isOwn);
   if (!paysAccount) return undefined;
 
   const total = (sides: { token: HistoryToken; amount: string }[], token: HistoryToken) => {

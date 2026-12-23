@@ -31,6 +31,7 @@ const accountHistoryQuery = gql(`
     swaps(first: $first, orderBy: timestamp, orderDirection: desc, where: { origin: $account }) {
       id
       recipient
+      pool { id }
       timestamp
       logIndex
       amount0

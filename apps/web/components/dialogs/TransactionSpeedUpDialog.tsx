@@ -97,12 +97,26 @@ const tooltipTextMap: Record<SpeedUpOption, string> = {
 };
 
 export default function TransactionSpeedUpDialog() {
-  const { transaction, isOpen, handleClose, replacement } = useTransactionSpeedUpDialogStore();
+  const {
+    transaction: openedTransaction,
+    isOpen,
+    handleClose,
+    replacement,
+  } = useTransactionSpeedUpDialogStore();
   const chainId = useCurrentChainId();
   const [speedUpOption, setSpeedUpOption] = useState<SpeedUpOption>(SpeedUpOption.AUTO_INCREASE);
-  const { updateTransactionGasSettings, updateTransactionHash } = useRecentTransactionsStore();
+  const { transactions, updateTransactionGasSettings, updateTransactionHash } =
+    useRecentTransactionsStore();
 
   const { address } = useAccount();
+  // The dialog was given the record as it was when it opened. The transaction can be mined while the
+  // user picks a fee, so read the current record.
+  const transaction = useMemo(
+    () =>
+      (address && transactions[address]?.find((t) => t.id === openedTransaction?.id)) ||
+      openedTransaction,
+    [address, openedTransaction, transactions],
+  );
   const { data: walletClient } = useWalletClient();
 
   const { openConfirmInWalletAlert, closeConfirmInWalletAlert } = useConfirmInWalletAlertStore();
