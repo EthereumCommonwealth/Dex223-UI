@@ -35,14 +35,18 @@ import { clsxMerge } from "@/functions/clsxMerge";
 import getExplorerLink, { ExplorerLinkType } from "@/functions/getExplorerLink";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
 import {
+  PositionInfo,
   usePositionFromPositionInfo,
   usePositionFromTokenId,
   usePositionRangeStatus,
 } from "@/hooks/usePositions";
 import { Link, useRouter } from "@/i18n/routing";
 import { Currency } from "@/sdk_bi/entities/currency";
+import { CurrencyAmount } from "@/sdk_bi/entities/fractions/currencyAmount";
 import { Percent } from "@/sdk_bi/entities/fractions/percent";
+import { Position } from "@/sdk_bi/entities/position";
 import { Standard } from "@/sdk_bi/standard";
+import { useGlobalBlockNumber } from "@/shared/hooks/useGlobalBlockNumber";
 import {
   RecentTransactionTitleTemplate,
   useRecentTransactionsStore,
@@ -61,6 +65,18 @@ import {
   useRemoveLiquidityStatusStore,
 } from "./stores/useRemoveLiquidityStatusStore";
 import { useRemoveLiquidityStore } from "./stores/useRemoveLiquidityStore";
+
+type StoredPosition = ReturnType<typeof useRemoveLiquidityStore.getState>["position"];
+
+const isSamePosition = (position: Position, stored: StoredPosition) =>
+  !!stored &&
+  position.liquidity.toString() === stored.liquidity.toString() &&
+  position.tickLower === stored.tickLower &&
+  position.tickUpper === stored.tickUpper &&
+  position.pool.fee === stored.pool.fee &&
+  position.pool.sqrtRatioX96.toString() === stored.pool.sqrtRatioX96.toString() &&
+  position.pool.token0.equals(stored.pool.token0) &&
+  position.pool.token1.equals(stored.pool.token1);
 
 const RemoveLiquidityRow = ({ token, amount }: { token: Currency | undefined; amount: string }) => {
   return (
@@ -102,12 +118,21 @@ export default function DecreaseLiquidityPage({
   const tWallet = useTranslations("Wallet");
   const { setIsOpened: setWalletConnectOpened } = useConnectWalletDialogStateStore();
 
-  const { position: positionInfo, loading: positionLoading } = usePositionFromTokenId(
-    tokenId,
-    false,
-  );
-  const position = usePositionFromPositionInfo(positionInfo);
+  const {
+    position: readPositionInfo,
+    loading: positionLoading,
+    refetch: refetchPosition,
+  } = usePositionFromTokenId(tokenId, false);
   const chainId = useCurrentChainId();
+  // The position is read on every block. One failed read must not take the page and its dialog away.
+  const positionKey = `${chainId}-${_tokenId}`;
+  const lastRead = useRef<{ key: string; info: PositionInfo } | undefined>(undefined);
+  if (readPositionInfo) {
+    lastRead.current = { key: positionKey, info: readPositionInfo };
+  }
+  const positionInfo =
+    lastRead.current?.key === positionKey ? lastRead.current.info : readPositionInfo;
+  const position = usePositionFromPositionInfo(positionInfo);
   // const [value, setValue] = useState(25);
   const [tokenA, tokenB] = useMemo(() => {
     return position?.pool.token0 && position?.pool.token1 && position?.pool.fee
@@ -149,7 +174,13 @@ export default function DecreaseLiquidityPage({
     setTokenId,
     position: storedPosition,
   } = useRemoveLiquidityStore();
-  const { setStatus, status, hash } = useRemoveLiquidityStatusStore();
+  const {
+    setStatus,
+    status,
+    hash,
+    submitted: lastSubmitted,
+    setSubmitted,
+  } = useRemoveLiquidityStatusStore();
   const { setRefreshDepositsTrigger, refreshDepositsTrigger } = useRefreshDepositsDataStore();
   const t = useTranslations("Liquidity");
 
@@ -169,7 +200,7 @@ export default function DecreaseLiquidityPage({
 
   const transaction = useMemo(() => {
     if (hash && accountAddress && !!transactions) {
-      const txs = transactions[accountAddress];
+      const txs = transactions[accountAddress] ?? [];
       for (let tx of txs) {
         if (tx.hash === hash) {
           return tx;
@@ -203,12 +234,52 @@ export default function DecreaseLiquidityPage({
     };
   }, []);
 
+  // The node can still answer with the old liquidity right after the receipt, so read on each block.
+  const { blockNumber } = useGlobalBlockNumber();
   useEffect(() => {
-    // TODO: recursion, idk why
-    if (position && !storedPosition) {
+    if (blockNumber) {
+      // A slow read has to finish: by default each block would cancel it and start over.
+      refetchPosition({ cancelRefetch: false });
+    }
+  }, [blockNumber, refetchPosition]);
+
+  // Compared by value: `position` can be a new object on every render.
+  useEffect(() => {
+    if (position && !isSamePosition(position, storedPosition)) {
       setPosition(position);
     }
   }, [position, storedPosition, setPosition]);
+
+  // Before the removal the dialog lists what will be removed, while it runs what was confirmed (the
+  // position can already be read back smaller), and after it what is left in the pool, once the
+  // position read back differs from the one that was submitted.
+  const amountOf = (amount: CurrencyAmount<Currency>, percent: number) =>
+    amount.multiply(new Percent(percent)).divide(BigInt(100)).toSignificant();
+  const submitRemoval = () => {
+    if (position) {
+      setSubmitted({
+        positionKey,
+        liquidity: position.liquidity.toString(),
+        amounts: [amountOf(position.amount0, percentage), amountOf(position.amount1, percentage)],
+      });
+    }
+    handleRemoveLiquidity().then();
+  };
+  const submitted = lastSubmitted?.positionKey === positionKey ? lastSubmitted : undefined;
+  const isRemoving = [RemoveLiquidityStatus.PENDING, RemoveLiquidityStatus.LOADING].includes(
+    status,
+  );
+  const isRemoved = status === RemoveLiquidityStatus.SUCCESS;
+  const isWaitingForNewLiquidity =
+    isRemoved && position?.liquidity.toString() === submitted?.liquidity;
+  const dialogAmount = (index: 0 | 1) => {
+    if (isRemoving && submitted) return submitted.amounts[index];
+    if (!position || isWaitingForNewLiquidity) return t("loading");
+    return amountOf(
+      index === 0 ? position.amount0 : position.amount1,
+      isRemoved ? 100 : percentage,
+    );
+  };
 
   useEffect(() => {
     setTokenA(tokenA);
@@ -598,34 +669,13 @@ export default function DecreaseLiquidityPage({
 
           <div className="py-5">
             <div className="grid gap-3">
-              <RemoveLiquidityRow
-                token={tokenA}
-                amount={
-                  position?.amount0
-                    .multiply(new Percent(percentage))
-                    .divide(BigInt(100))
-                    .toSignificant() || t("loading")
-                }
-              />
-              <RemoveLiquidityRow
-                token={tokenB}
-                amount={
-                  position?.amount1
-                    .multiply(new Percent(percentage))
-                    .divide(BigInt(100))
-                    .toSignificant() || t("loading")
-                }
-              />
+              <RemoveLiquidityRow token={tokenA} amount={dialogAmount(0)} />
+              <RemoveLiquidityRow token={tokenB} amount={dialogAmount(1)} />
             </div>
           </div>
 
           {[RemoveLiquidityStatus.INITIAL].includes(status) ? (
-            <Button
-              onClick={() => {
-                handleRemoveLiquidity().then();
-              }}
-              fullWidth
-            >
+            <Button onClick={submitRemoval} fullWidth>
               {t("confirm_removing_liquidity")}
             </Button>
           ) : null}
@@ -669,12 +719,7 @@ export default function DecreaseLiquidityPage({
                   </span>
                 }
               />
-              <Button
-                onClick={() => {
-                  handleRemoveLiquidity().then();
-                }}
-                fullWidth
-              >
+              <Button onClick={submitRemoval} fullWidth>
                 {t("try_again")}
               </Button>
             </div>
