@@ -184,3 +184,8 @@ jobs:
         if: matrix.app == 'web'
         working-directory: apps/web
         run: node tests/tradingPause.test.cjs
+
+      - name: Account transaction history regressions
+        if: matrix.app == 'web'
+        working-directory: apps/web
+        run: node tests/accountHistory.test.cjs

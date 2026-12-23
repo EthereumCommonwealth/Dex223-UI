@@ -16,7 +16,7 @@ import Badge, { BadgeVariant } from "@/components/badges/Badge";
 import Button, { ButtonSize } from "@/components/buttons/Button";
 import IconButton, { IconButtonVariant } from "@/components/buttons/IconButton";
 import TabButton from "@/components/buttons/TabButton";
-import RecentTransaction from "@/components/common/RecentTransaction";
+import AccountTransactions from "@/components/dialogs/AccountTransactions";
 import { useConnectWalletDialogStateStore } from "@/components/dialogs/stores/useConnectWalletStore";
 import { wallets } from "@/config/wallets";
 import { formatFloat } from "@/functions/formatFloat";
@@ -29,7 +29,6 @@ import { Currency } from "@/sdk_bi/entities/currency";
 import { Standard } from "@/sdk_bi/standard";
 import { useManageTokensDialogStore } from "@/stores/useManageTokensDialogStore";
 import { usePinnedTokensStore } from "@/stores/usePinnedTokensStore";
-import { useRecentTransactionsStore } from "@/stores/useRecentTransactionsStore";
 
 function PinnedTokenRow({ token }: { token: Currency }) {
   const t = useTranslations("Swap");
@@ -117,7 +116,6 @@ function PinnedTokenRow({ token }: { token: Currency }) {
 }
 
 function AccountDialogContent({ setIsOpenedAccount, activeTab, setActiveTab }: any) {
-  const tRecentTransactions = useTranslations("RecentTransactions");
   const t = useTranslations("Wallet");
 
   const { address } = useAccount();
@@ -125,15 +123,6 @@ function AccountDialogContent({ setIsOpenedAccount, activeTab, setActiveTab }: a
 
   const chainId = useCurrentChainId();
 
-  const { transactions, clearTransactions } = useRecentTransactionsStore();
-
-  const _transactions = useMemo(() => {
-    if (address && transactions[address]) {
-      return transactions[address];
-    }
-
-    return [];
-  }, [address, transactions]);
   const { connector } = useAccount();
 
   const tokens = useTokens();
@@ -269,39 +258,7 @@ function AccountDialogContent({ setIsOpenedAccount, activeTab, setActiveTab }: a
           </>
         )}
 
-        {activeTab == 1 && (
-          <div>
-            {_transactions.length ? (
-              <>
-                <div className="flex justify-between items-center mb-3">
-                  <span className="text-tertiary-text">
-                    {tRecentTransactions("total_transactions")} {_transactions.length}
-                  </span>
-                  <button
-                    onClick={clearTransactions}
-                    className="border-transparent hocus:border-primary-border text-secondary-text hocus:text-primary-text flex items-center rounded-5 border text-14 py-1.5 pl-6 gap-2 pr-[18px] hocus:bg-white/20 duration-200 bg-quaternary-bg"
-                  >
-                    {tRecentTransactions("clear_all")}
-                    <Svg iconName="delete" />
-                  </button>
-                </div>
-                <ScrollbarContainer className="pb-3 -mr-3 pr-3 md:-mr-3.5 md:pr-3.5" height={414}>
-                  <div className="flex flex-col gap-2 md:gap-3">
-                    {_transactions.map((transaction) => {
-                      return <RecentTransaction transaction={transaction} key={transaction.hash} />;
-                    })}
-                  </div>
-                </ScrollbarContainer>
-              </>
-            ) : (
-              <div className="flex flex-col items-center justify-center gap-2 h-[476px] bg-empty-no-transactions bg-right-top bg-no-repeat -mx-4 px-4 lg:px-5 -mx-4 lg:-mx-5 -mt-3 pt-3 max-md:bg-size-180">
-                <span className="text-secondary-text">
-                  {tRecentTransactions("transactions_will_be_displayed_here")}
-                </span>
-              </div>
-            )}
-          </div>
-        )}
+        {activeTab == 1 && address && <AccountTransactions address={address} chainId={chainId} />}
       </div>
     </>
   );

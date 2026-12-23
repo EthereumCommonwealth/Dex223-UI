@@ -218,6 +218,8 @@ export type IRecentTransaction = {
   params: IncreaseLiquidityParams | SwapParams | RemoveLiquidityParams | ApproveTokenParams;
   title: IRecentTransactionTitle;
   replacement?: "repriced" | "cancelled";
+  /** Unix seconds when it was sent; records made before this was stored have none. */
+  timestamp?: number;
 };
 
 interface RecentTransactions {
@@ -285,6 +287,7 @@ export const useRecentTransactionsStore = create<RecentTransactions>()(
             ...transaction,
             status,
             id: transaction.hash,
+            timestamp: Math.floor(Date.now() / 1000),
           };
 
           updatedTransactions[accountAddress] = [newTransaction, ...accountTransactions];

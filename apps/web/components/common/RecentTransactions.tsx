@@ -164,7 +164,7 @@ export default function RecentTransactions({
                 <div className="flex flex-col items-center justify-center min-h-[400px] gap-2 bg-empty-no-transactions bg-right-top bg-no-repeat -mx-4 card-spacing-x sm:-mx-6 lg:-mx-10 -mt-3 pt-3 max-md:bg-size-180">
                   <span className="text-secondary-text">
                     {isConnected
-                      ? t("transactions_will_be_displayed_here")
+                      ? t("recorded_transactions_will_be_displayed_here")
                       : "Connect wallet to see your transactions"}
                   </span>
                 </div>
