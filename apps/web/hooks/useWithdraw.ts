@@ -207,7 +207,14 @@ export default function useWithdraw({
           address,
         );
 
-        const receipt = await waitForSentTransaction({ hash, publicClient });
+        // A speed-up replaces the hash in the history and keeps the first one as the id.
+        const receipt = await waitForSentTransaction({
+          getHash: () =>
+            useRecentTransactionsStore
+              .getState()
+              .transactions[address]?.find((tx) => tx.id === hash)?.hash ?? hash,
+          publicClient,
+        });
 
         // A reverted transaction still produces a receipt; without checking it a
         // failed withdrawal was shown to the user as successful.

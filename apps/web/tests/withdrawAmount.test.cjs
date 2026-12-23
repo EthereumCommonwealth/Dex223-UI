@@ -54,7 +54,11 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
       if (noDetails) throw new Error("Transaction not found after retries.");
       return { nonce: 1 };
     },
-    waitForSentTransaction: async () => {
+    useRecentTransactionsStore: {
+      getState: () => ({ transactions: { [USER]: [{ id: "0xhash", hash: "0xfaster" }] } }),
+    },
+    waitForSentTransaction: async ({ getHash }) => {
+      sent.waitedFor = getHash();
       if (neverConfirms) throw new Error("timed out");
       return { status: "success" };
     },
@@ -121,9 +125,29 @@ test("an RPC error while waiting does not end the wait", async () => {
       return { status: "success" };
     },
   };
-  const receipt = await waitForSentTransaction()({ hash: "0x1", publicClient, retryDelay: 1 });
+  const receipt = await waitForSentTransaction()({ getHash: () => "0x1", publicClient, retryDelay: 1 });
   assert.equal(receipt.status, "success");
   assert.equal(calls, 3);
+});
+
+test("after a speed-up the wait follows the new transaction", async () => {
+  const sent = await withdraw(10n);
+  assert.equal(sent.waitedFor, "0xfaster");
+
+  const asked = [];
+  let current = "0x1";
+  const publicClient = {
+    waitForTransactionReceipt: async ({ hash }) => {
+      asked.push(hash);
+      if (hash === "0x1") {
+        current = "0x2";
+        throw new Error("not found");
+      }
+      return { status: "success" };
+    },
+  };
+  await waitForSentTransaction()({ getHash: () => current, publicClient, retryDelay: 1 });
+  assert.deepEqual(asked, ["0x1", "0x2"]);
 });
 
 test("the wait gives up in the end", async () => {
@@ -133,7 +157,7 @@ test("the wait gives up in the end", async () => {
     },
   };
   await assert.rejects(
-    waitForSentTransaction()({ hash: "0x1", publicClient, retryDelay: 1, giveUpAfter: 20 }),
+    waitForSentTransaction()({ getHash: () => "0x1", publicClient, retryDelay: 1, giveUpAfter: 20 }),
     /timed out/,
   );
 });

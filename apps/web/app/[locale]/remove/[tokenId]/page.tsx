@@ -169,7 +169,7 @@ export default function DecreaseLiquidityPage({
 
   const transaction = useMemo(() => {
     if (hash && accountAddress && !!transactions) {
-      const txs = transactions[accountAddress];
+      const txs = transactions[accountAddress] ?? [];
       for (let tx of txs) {
         if (tx.hash === hash) {
           return tx;
