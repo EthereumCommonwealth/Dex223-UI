@@ -214,15 +214,18 @@ export default function PositionCloseDialog({
     account: address,
   } as const;
   const canSimulate = isOpen && isInitialStatus && !!address && isMarginDeployed(chainId);
+  // A refetch puts a failed simulation back to pending, which would undo the choice in an open
+  // dialog. Opening the dialog again asks again.
+  const simulationQuery = { retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false };
   const withdrawing = useSimulateContract({
     ...simulation,
     args: [BigInt(position.id), true],
-    query: { enabled: canSimulate, retry: 1 },
+    query: { ...simulationQuery, enabled: canSimulate },
   });
   const keeping = useSimulateContract({
     ...simulation,
     args: [BigInt(position.id), false],
-    query: { enabled: canSimulate && isUnexplainedRevert(withdrawing), retry: 1 },
+    query: { ...simulationQuery, enabled: canSimulate && isUnexplainedRevert(withdrawing) },
   });
   const decided = pickAutoWithdraw(withdrawing, keeping);
   const autoWithdraw = decided ?? true;

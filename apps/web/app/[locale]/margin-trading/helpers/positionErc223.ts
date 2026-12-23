@@ -62,7 +62,10 @@ export function pickAutoWithdraw(
 ): boolean | undefined {
   if (withdrawing.status === "pending") return undefined;
   if (!isUnexplainedRevert(withdrawing)) return true;
-  return keeping.status === "pending" ? undefined : keeping.status !== "success";
+  if (keeping.status === "pending") return undefined;
+  // Sending the assets is known to fail, so only a close that fails the same way both times goes
+  // back to it. After a failed request, or a margin code, the close itself reports the reason.
+  return isUnexplainedRevert(keeping);
 }
 
 /** Amounts per on-chain address, as the currencies the dialog shows; both forms of a token add up. */

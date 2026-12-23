@@ -43,6 +43,14 @@ test("a margin code, a failed request or a close that fails both ways keeps the 
   assert.equal(pickAutoWithdraw(revert("execution reverted"), revert("execution reverted")), true);
 });
 
+test("a failed second request does not go back to the close that is known to fail", () => {
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), revert("HTTP request failed.")), false);
+  assert.equal(
+    pickAutoWithdraw(revert("execution reverted"), revert("execution reverted: MM31")),
+    false,
+  );
+});
+
 test("an ERC-223 liquidation fee blocks a closer that can't receive it", () => {
   const order = (address) => ({
     liquidationRewardAsset: token(2),
