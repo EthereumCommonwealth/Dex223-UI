@@ -35,6 +35,7 @@ import { clsxMerge } from "@/functions/clsxMerge";
 import getExplorerLink, { ExplorerLinkType } from "@/functions/getExplorerLink";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
 import {
+  PositionInfo,
   usePositionFromPositionInfo,
   usePositionFromTokenId,
   usePositionRangeStatus,
@@ -118,12 +119,20 @@ export default function DecreaseLiquidityPage({
   const { setIsOpened: setWalletConnectOpened } = useConnectWalletDialogStateStore();
 
   const {
-    position: positionInfo,
+    position: readPositionInfo,
     loading: positionLoading,
     refetch: refetchPosition,
   } = usePositionFromTokenId(tokenId, false);
-  const position = usePositionFromPositionInfo(positionInfo);
   const chainId = useCurrentChainId();
+  // The position is read on every block. One failed read must not take the page and its dialog away.
+  const positionKey = `${chainId}-${_tokenId}`;
+  const lastRead = useRef<{ key: string; info: PositionInfo } | undefined>(undefined);
+  if (readPositionInfo) {
+    lastRead.current = { key: positionKey, info: readPositionInfo };
+  }
+  const positionInfo =
+    lastRead.current?.key === positionKey ? lastRead.current.info : readPositionInfo;
+  const position = usePositionFromPositionInfo(positionInfo);
   // const [value, setValue] = useState(25);
   const [tokenA, tokenB] = useMemo(() => {
     return position?.pool.token0 && position?.pool.token1 && position?.pool.fee
