@@ -220,9 +220,15 @@ export default function useWithdraw({
         const getEntry = () =>
           useRecentTransactionsStore.getState().transactions[address]?.find((tx) => tx.id === hash);
         // It can happen more than once, and any of them can be the one that is mined.
-        const hashes = new Set([hash]);
+        const replacements = new Map<Address, "repriced" | "cancelled" | undefined>([
+          [hash, undefined],
+        ]);
         const receipt = await waitForSentTransaction({
-          getHashes: () => [...hashes.add(getEntry()?.hash ?? hash)],
+          getHashes: () => {
+            const entry = getEntry();
+            if (entry && entry.hash !== hash) replacements.set(entry.hash, entry.replacement);
+            return [...replacements.keys()];
+          },
           publicClient,
         });
 
@@ -235,8 +241,7 @@ export default function useWithdraw({
           return;
         }
 
-        const entry = getEntry();
-        if (entry?.replacement === "cancelled" && receipt.transactionHash === entry.hash) {
+        if (replacements.get(receipt.transactionHash) === "cancelled") {
           setStatus(AllowanceStatus.INITIAL);
           addToast("Withdrawal canceled", "info");
           return;

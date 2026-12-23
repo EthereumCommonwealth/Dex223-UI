@@ -146,6 +146,15 @@ test("sped up, then canceled: every hash is checked, and the sped-up one counts 
   assert.equal(sent.statuses.at(-1), "success");
 });
 
+test("a cancellation that was itself sped up still counts as canceled", async () => {
+  const sent = await withdraw(10n, {
+    entry: { hash: "0xcancel1", replacement: "cancelled" },
+    later: { hash: "0xcancel2", replacement: "cancelled" },
+    mined: "0xcancel1",
+  });
+  assert.equal(sent.statuses.at(-1), "initial");
+});
+
 test("a slow lookup does not hold back the history entry, and Speed Up gets its nonce later", async () => {
   const started = Date.now();
   const sent = await withdraw(10n, { noDetails: "slow" });
@@ -180,6 +189,22 @@ test("the wait accepts the first transaction or its replacement, whichever is mi
 test("RPC errors do not end the wait, but it gives up in the end", async () => {
   assert.equal((await waitFor("0x1", { failFirst: 5 })).transactionHash, "0x1");
   assert.equal(await waitFor("0x3"), undefined);
+});
+
+test("a page that slept past the deadline asks once more before giving up", async () => {
+  let asked = 0;
+  const receipt = await waitForSentTransaction()({
+    getHashes: () => ["0x1"],
+    publicClient: {
+      getTransactionReceipt: async () => {
+        if (++asked === 1) throw new Error("no receipt");
+        return { status: "success", transactionHash: "0x1" };
+      },
+    },
+    pollInterval: 30,
+    giveUpAfter: 1,
+  });
+  assert.equal(receipt.transactionHash, "0x1");
 });
 
 test("a rejected request can be tried again", async () => {
