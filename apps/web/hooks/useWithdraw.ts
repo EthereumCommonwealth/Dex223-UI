@@ -150,13 +150,18 @@ export default function useWithdraw({
       setStatus(AllowanceStatus.PENDING);
 
       if (!token || !params) return;
-      const amount = customAmount || amountToWithdraw;
+      const amount = customAmount ?? amountToWithdraw;
+      const [tokenAddress, recipient] = params.args;
+      const withdrawParams = {
+        ...params,
+        args: [tokenAddress, recipient, amount] as [Address, Address, bigint],
+      };
       try {
-        const estimatedGas = await publicClient.estimateContractGas(params);
+        const estimatedGas = await publicClient.estimateContractGas(withdrawParams);
         const gasToUse = customGasLimit ? customGasLimit : estimatedGas + BigInt(10000); // set custom gas here if user changed it
 
         const { request } = await publicClient.simulateContract({
-          ...params,
+          ...withdrawParams,
           ...gasSettings,
           gas: gasToUse,
         });
@@ -181,7 +186,7 @@ export default function useWithdraw({
               gas: gasToUse.toString(),
             },
             params: {
-              ...stringifyObject(params),
+              ...stringifyObject(withdrawParams),
               abi: [getAbiItem({ name: "withdraw", abi: NONFUNGIBLE_POSITION_MANAGER_ABI })],
             },
             title: {

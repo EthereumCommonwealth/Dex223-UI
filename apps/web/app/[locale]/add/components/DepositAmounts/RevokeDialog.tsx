@@ -76,6 +76,15 @@ export const RevokeDialog = () => {
   const revokeHandler = standard === Standard.ERC20 ? rHandler : withdrawHandler;
 
   const [error, setError] = useState("");
+
+  // The dialog stays mounted, so an amount typed for one token would still be there for the next.
+  useEffect(() => {
+    if (isOpen) {
+      setLocalValue(undefined);
+      setError("");
+    }
+  }, [isOpen]);
+
   const updateValue = useCallback(
     (value: string) => {
       setLocalValue(value);
