@@ -23,7 +23,14 @@ import {
   useRecentTransactionsStore,
 } from "@/stores/useRecentTransactionsStore";
 
-export default function usePositionClose({ position }: { position: MarginPosition }) {
+export default function usePositionClose({
+  position,
+  autoWithdraw,
+}: {
+  position: MarginPosition;
+  /** Also send the remaining assets to the owner; see getPositionClosePayout. */
+  autoWithdraw: boolean;
+}) {
   const { setStatus, setPositionCloseHash } = usePositionCloseStatusStore();
   const chainId = useCurrentChainId();
   const { data: walletClient } = useMarginWalletClient("closePosition");
@@ -37,7 +44,7 @@ export default function usePositionClose({ position }: { position: MarginPositio
       abi: MARGIN_MODULE_ABI,
       address: MARGIN_TRADING_ADDRESS[chainId],
       functionName: "positionClose",
-      args: [BigInt(position.id), true],
+      args: [BigInt(position.id), autoWithdraw],
     };
   });
 
@@ -58,7 +65,7 @@ export default function usePositionClose({ position }: { position: MarginPositio
       abi: MARGIN_MODULE_ABI,
       address: MARGIN_TRADING_ADDRESS[chainId],
       functionName: "positionClose" as const,
-      args: [BigInt(position.id), true] as const,
+      args: [BigInt(position.id), autoWithdraw] as const,
     };
 
     // Simulate first: a revert (MM29 not yet matured, MM30 liquidatable, MM31 holdings short of the
@@ -125,6 +132,7 @@ export default function usePositionClose({ position }: { position: MarginPositio
   }, [
     addRecentTransaction,
     address,
+    autoWithdraw,
     chainId,
     position.id,
     position.loanAsset?.logoURI,

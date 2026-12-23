@@ -150,6 +150,11 @@ jobs:
         working-directory: apps/web
         run: node tests/depositStepAmount.test.cjs
 
+      - name: Position close payout regressions
+        if: matrix.app == 'web'
+        working-directory: apps/web
+        run: node tests/positionClosePayout.test.cjs
+
       - name: USDT approval regressions
         if: matrix.app == 'web'
         working-directory: apps/web
