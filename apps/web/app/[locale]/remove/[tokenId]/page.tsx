@@ -41,8 +41,11 @@ import {
 } from "@/hooks/usePositions";
 import { Link, useRouter } from "@/i18n/routing";
 import { Currency } from "@/sdk_bi/entities/currency";
+import { CurrencyAmount } from "@/sdk_bi/entities/fractions/currencyAmount";
 import { Percent } from "@/sdk_bi/entities/fractions/percent";
+import { Position } from "@/sdk_bi/entities/position";
 import { Standard } from "@/sdk_bi/standard";
+import { useGlobalBlockNumber } from "@/shared/hooks/useGlobalBlockNumber";
 import {
   RecentTransactionTitleTemplate,
   useRecentTransactionsStore,
@@ -61,6 +64,18 @@ import {
   useRemoveLiquidityStatusStore,
 } from "./stores/useRemoveLiquidityStatusStore";
 import { useRemoveLiquidityStore } from "./stores/useRemoveLiquidityStore";
+
+type StoredPosition = ReturnType<typeof useRemoveLiquidityStore.getState>["position"];
+
+const isSamePosition = (position: Position, stored: StoredPosition) =>
+  !!stored &&
+  position.liquidity.toString() === stored.liquidity.toString() &&
+  position.tickLower === stored.tickLower &&
+  position.tickUpper === stored.tickUpper &&
+  position.pool.fee === stored.pool.fee &&
+  position.pool.sqrtRatioX96.toString() === stored.pool.sqrtRatioX96.toString() &&
+  position.pool.token0.equals(stored.pool.token0) &&
+  position.pool.token1.equals(stored.pool.token1);
 
 const RemoveLiquidityRow = ({ token, amount }: { token: Currency | undefined; amount: string }) => {
   return (
@@ -102,10 +117,11 @@ export default function DecreaseLiquidityPage({
   const tWallet = useTranslations("Wallet");
   const { setIsOpened: setWalletConnectOpened } = useConnectWalletDialogStateStore();
 
-  const { position: positionInfo, loading: positionLoading } = usePositionFromTokenId(
-    tokenId,
-    false,
-  );
+  const {
+    position: positionInfo,
+    loading: positionLoading,
+    refetch: refetchPosition,
+  } = usePositionFromTokenId(tokenId, false);
   const position = usePositionFromPositionInfo(positionInfo);
   const chainId = useCurrentChainId();
   // const [value, setValue] = useState(25);
@@ -203,12 +219,38 @@ export default function DecreaseLiquidityPage({
     };
   }, []);
 
+  // The node can still answer with the old liquidity right after the receipt, so read on each block.
+  const { blockNumber } = useGlobalBlockNumber();
   useEffect(() => {
-    // TODO: recursion, idk why
-    if (position && !storedPosition) {
+    if (blockNumber) {
+      refetchPosition();
+    }
+  }, [blockNumber, refetchPosition]);
+
+  // Compared by value: `position` can be a new object on every render.
+  useEffect(() => {
+    if (position && !isSamePosition(position, storedPosition)) {
       setPosition(position);
     }
   }, [position, storedPosition, setPosition]);
+
+  // Before the removal the dialog lists what will be removed. After it, what is left in the pool,
+  // once the position read back differs from the one that was submitted.
+  const [submittedLiquidity, setSubmittedLiquidity] = useState<string | undefined>(undefined);
+  const submitRemoval = () => {
+    setSubmittedLiquidity(position?.liquidity.toString());
+    handleRemoveLiquidity().then();
+  };
+  const isRemoved = status === RemoveLiquidityStatus.SUCCESS;
+  const isWaitingForNewLiquidity =
+    isRemoved && position?.liquidity.toString() === submittedLiquidity;
+  const dialogAmount = (amount?: CurrencyAmount<Currency>) =>
+    !amount || isWaitingForNewLiquidity
+      ? t("loading")
+      : amount
+          .multiply(new Percent(isRemoved ? 100 : percentage))
+          .divide(BigInt(100))
+          .toSignificant();
 
   useEffect(() => {
     setTokenA(tokenA);
@@ -598,34 +640,13 @@ export default function DecreaseLiquidityPage({
 
           <div className="py-5">
             <div className="grid gap-3">
-              <RemoveLiquidityRow
-                token={tokenA}
-                amount={
-                  position?.amount0
-                    .multiply(new Percent(percentage))
-                    .divide(BigInt(100))
-                    .toSignificant() || t("loading")
-                }
-              />
-              <RemoveLiquidityRow
-                token={tokenB}
-                amount={
-                  position?.amount1
-                    .multiply(new Percent(percentage))
-                    .divide(BigInt(100))
-                    .toSignificant() || t("loading")
-                }
-              />
+              <RemoveLiquidityRow token={tokenA} amount={dialogAmount(position?.amount0)} />
+              <RemoveLiquidityRow token={tokenB} amount={dialogAmount(position?.amount1)} />
             </div>
           </div>
 
           {[RemoveLiquidityStatus.INITIAL].includes(status) ? (
-            <Button
-              onClick={() => {
-                handleRemoveLiquidity().then();
-              }}
-              fullWidth
-            >
+            <Button onClick={submitRemoval} fullWidth>
               {t("confirm_removing_liquidity")}
             </Button>
           ) : null}
@@ -669,12 +690,7 @@ export default function DecreaseLiquidityPage({
                   </span>
                 }
               />
-              <Button
-                onClick={() => {
-                  handleRemoveLiquidity().then();
-                }}
-                fullWidth
-              >
+              <Button onClick={submitRemoval} fullWidth>
                 {t("try_again")}
               </Button>
             </div>
