@@ -2,8 +2,8 @@ import { create } from "zustand";
 
 import type { MarginRevert } from "@/functions/marginRevert";
 
-/** Why the last liquidation or close failed, shown by the dialog's error state. */
-type MarginAction = "liquidate" | "close";
+/** Why the last liquidation failed, shown by the dialog's error state. */
+type MarginAction = "liquidate";
 
 interface MarginRevertStore {
   reverts: Partial<Record<MarginAction, MarginRevert>>;

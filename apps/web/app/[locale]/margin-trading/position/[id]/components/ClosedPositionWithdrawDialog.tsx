@@ -4,9 +4,8 @@ import { formatEther, formatGwei, formatUnits, parseUnits } from "viem";
 import { useAccount } from "wagmi";
 
 import MarginGasSettings from "@/app/[locale]/margin-trading/components/MarginGasSettings";
-import usePositionWithdraw, {
-  positionWithdrawDeliversErc223,
-} from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionWithdraw";
+import { positionWithdrawDeliversErc223 } from "@/app/[locale]/margin-trading/helpers/positionErc223";
+import usePositionWithdraw from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionWithdraw";
 import {
   PositionWithdrawStatus,
   useWithdrawPositionStatusStore,

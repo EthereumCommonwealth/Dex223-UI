@@ -154,11 +154,13 @@ export function InactiveMarginPositionCard({ position }: Props) {
 
   const chainId = useCurrentChainId();
 
+  // Only the owner can withdraw; the contract refuses everyone else.
   const isTokensToWithdraw = useMemo(() => {
+    if (address?.toLowerCase() !== position.owner.toLowerCase()) return false;
     return position.assetsWithBalances.some((assetWithBalance) => {
       return !!assetWithBalance.balance && assetWithBalance.balance > BigInt(0);
     });
-  }, [position.assetsWithBalances]);
+  }, [address, position.assetsWithBalances, position.owner]);
 
   return (
     <div className="bg-primary-bg rounded-3 px-5 pt-3 pb-5">
