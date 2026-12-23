@@ -206,7 +206,7 @@ export default function PositionCloseDialog({
   const [addressForAssets, setAddressForAssets] = useState<string>(position.owner);
   const { expectedBalance, actualBalance } = usePositionStatus(position);
 
-  const feeBlocked = isClosingFeeBlocked(position.order, useCanReceiveERC223(address));
+  const canReceiveFee = useCanReceiveERC223(address);
   const simulation = {
     abi: MARGIN_MODULE_ABI,
     address: MARGIN_TRADING_ADDRESS[chainId],
@@ -227,16 +227,22 @@ export default function PositionCloseDialog({
     args: [BigInt(position.id), false],
     query: { ...simulationQuery, enabled: canSimulate && isUnexplainedRevert(withdrawing) },
   });
-  const { data: ownerCode, isPending: isOwnerCodePending } = useBytecode({
+  const { data: ownerCode, isSuccess: isOwnerCodeKnown } = useBytecode({
     address: position.owner,
-    query: { enabled: isOpen },
+    // A failed read says nothing about the wallet, so it is asked again.
+    query: { enabled: isOpen, refetchInterval: (q) => (q.state.status === "error" ? 5000 : false) },
   });
   const decided = pickAutoWithdraw(
     withdrawing,
     keeping,
-    isOwnerCodePending ? undefined : isDelegatedCode(ownerCode),
+    isOwnerCodeKnown ? isDelegatedCode(ownerCode) : undefined,
   );
   const autoWithdraw = decided ?? true;
+  // A close that simulates pays the fee too, whatever the wallet check says.
+  const feeBlocked =
+    !withdrawing.isSuccess &&
+    !keeping.isSuccess &&
+    isClosingFeeBlocked(position.order, canReceiveFee);
   const actionWithAssets = autoWithdraw
     ? ActionWithAssets.SEND_TO_ADDRESS
     : ActionWithAssets.RETURN_TO_CONTRACT;
@@ -324,7 +330,8 @@ export default function PositionCloseDialog({
     <DrawerDialog isOpen={isOpen} setIsOpen={setIsOpen}>
       <DialogHeader onClose={() => setIsOpen(false)} title={t("close_margin_position")} />
       <div className={clsx(" card-spacing-x card-spacing-b w-full md:w-[600px]")}>
-        {contractCanClose ||
+        {!isInitialStatus ||
+        contractCanClose ||
         (baseAssetAmount != null &&
           expectedBalance != null &&
           baseAssetAmount >= expectedBalance) ? (

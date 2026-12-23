@@ -3,6 +3,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
 const ts = require("typescript");
+const viem = require("viem");
 
 const margin = path.join(__dirname, "../app/[locale]/margin-trading");
 const { outputText } = ts.transpileModule(
@@ -13,7 +14,7 @@ const mod = { exports: {} };
 // Stands in for functions/marginRevert, which marginRevert.test.cjs covers.
 const getMarginRevertCode = (error) => /\bMM\d+\b/.exec(error.message)?.[0];
 new Function("require", "module", "exports", outputText)(
-  () => ({ getMarginRevertCode }),
+  (id) => (id === "viem" ? viem : { getMarginRevertCode }),
   mod,
   mod.exports,
 );
@@ -24,7 +25,14 @@ const pickAutoWithdraw = (withdrawing, keeping, ownerCanSwitchBack = true) =>
   mod.exports.pickAutoWithdraw(withdrawing, keeping, ownerCanSwitchBack);
 
 const token = (n) => ({ wrapped: { address0: `0xA${n}`, address1: `0xB${n}` } });
-const revert = (message) => ({ status: "error", error: new Error(message) });
+// Errors as viem builds them from an RPC node's answer.
+const failed = (cause) => ({
+  status: "error",
+  error: viem.getContractError(cause, { abi: [], args: [], functionName: "positionClose" }),
+});
+const revert = (message, code = 3) =>
+  failed(Object.assign(new viem.BaseError(message), { code, data: "0x", details: message }));
+const offline = failed(new viem.HttpRequestError({ url: "https://rpc.example" }));
 const pending = { status: "pending", error: null };
 const success = { status: "success", error: null };
 
@@ -43,16 +51,20 @@ test("nothing is chosen until both answers it needs are in", () => {
 
 test("a margin code, a failed request or a close that fails both ways keeps the normal close", () => {
   assert.equal(pickAutoWithdraw(revert("execution reverted: MM30"), success), true);
-  assert.equal(pickAutoWithdraw(revert("HTTP request failed."), success), true);
+  assert.equal(pickAutoWithdraw(offline, success), true);
   assert.equal(pickAutoWithdraw(revert("execution reverted"), revert("execution reverted")), true);
 });
 
 test("a failed second request does not go back to the close that is known to fail", () => {
-  assert.equal(pickAutoWithdraw(revert("execution reverted"), revert("HTTP request failed.")), false);
+  assert.equal(pickAutoWithdraw(revert("execution reverted"), offline), false);
   assert.equal(
     pickAutoWithdraw(revert("execution reverted"), revert("execution reverted: MM31")),
     false,
   );
+});
+
+test("an RPC node's internal error is not taken for a revert", () => {
+  assert.equal(pickAutoWithdraw(revert("internal error", -32603), success), true);
 });
 
 test("a contract wallet that can never receive them does not leave its assets behind", () => {

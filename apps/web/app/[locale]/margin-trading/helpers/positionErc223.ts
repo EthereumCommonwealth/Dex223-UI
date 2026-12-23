@@ -1,3 +1,5 @@
+import { BaseError, ContractFunctionRevertedError } from "viem";
+
 import type { LendingOrder, MarginPosition } from "@/app/[locale]/margin-trading/types";
 import { getMarginRevertCode } from "@/functions/marginRevert";
 import type { Currency } from "@/sdk_bi/entities/currency";
@@ -39,11 +41,18 @@ export function isClosingFeeBlocked(
 
 type Simulation = { status: "pending" | "error" | "success"; error: unknown };
 
-/** A revert without one of the margin module's codes, not a failed request. */
-export const isUnexplainedRevert = ({ status, error }: Simulation) =>
-  status === "error" &&
-  !getMarginRevertCode(error) &&
-  /revert/i.test((error as Error | null)?.message ?? "");
+/**
+ * An execution revert without one of the margin module's codes. viem also words an RPC node's
+ * internal error as a revert, with that error as the reason, so the reason has to be a revert too.
+ */
+export function isUnexplainedRevert({ status, error }: Simulation): boolean {
+  if (status !== "error" || !(error instanceof BaseError) || getMarginRevertCode(error)) {
+    return false;
+  }
+  const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
+  if (!(revert instanceof ContractFunctionRevertedError)) return false;
+  return !revert.reason || /revert/i.test(revert.reason);
+}
 
 /**
  * How to send `positionClose`, from simulating it both ways.
