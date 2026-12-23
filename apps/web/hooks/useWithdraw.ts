@@ -159,7 +159,6 @@ export default function useWithdraw({
         ...params,
         args: [tokenAddress, recipient, amount] as [Address, Address, bigint],
       };
-      let isSent = false;
       try {
         const estimatedGas = await publicClient.estimateContractGas(withdrawParams);
         const gasToUse = customGasLimit ? customGasLimit : estimatedGas + BigInt(10000); // set custom gas here if user changed it
@@ -171,7 +170,6 @@ export default function useWithdraw({
         });
 
         const hash = await walletClient.writeContract(request);
-        isSent = true;
         setHash(hash);
         setStatus(AllowanceStatus.LOADING);
 
@@ -207,14 +205,28 @@ export default function useWithdraw({
           address,
         );
 
-        // A speed-up replaces the hash in the history and keeps the first one as the id.
+        // A speed-up or cancellation replaces the hash in the history and keeps the first as the id.
+        const getEntry = () =>
+          useRecentTransactionsStore.getState().transactions[address]?.find((tx) => tx.id === hash);
         const receipt = await waitForSentTransaction({
-          getHash: () =>
-            useRecentTransactionsStore
-              .getState()
-              .transactions[address]?.find((tx) => tx.id === hash)?.hash ?? hash,
+          getHashes: () => [...new Set([hash, getEntry()?.hash ?? hash])],
           publicClient,
         });
+
+        if (!receipt) {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast(
+            "Withdrawal sent but not confirmed. Check it in your wallet before withdrawing again.",
+            "error",
+          );
+          return;
+        }
+
+        if (receipt.transactionHash !== hash && getEntry()?.replacement === "cancelled") {
+          setStatus(AllowanceStatus.INITIAL);
+          addToast("Withdrawal canceled", "info");
+          return;
+        }
 
         // A reverted transaction still produces a receipt; without checking it a
         // failed withdrawal was shown to the user as successful.
@@ -229,12 +241,7 @@ export default function useWithdraw({
       } catch (e) {
         console.log(e);
         setStatus(AllowanceStatus.INITIAL);
-        addToast(
-          isSent
-            ? "Withdrawal sent but not confirmed. Check it in your wallet before withdrawing again."
-            : (e as any).toString(),
-          "error",
-        );
+        addToast((e as any).toString(), "error");
       }
     },
     [

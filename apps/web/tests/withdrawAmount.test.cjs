@@ -22,7 +22,7 @@ function handlerSource() {
   }).outputText;
 }
 
-async function withdraw(typed, { neverConfirms = false, walletRejects = false, noDetails = false } = {}) {
+async function withdraw(typed, { neverConfirms = false, walletRejects = false, noDetails = false, entry, mined = "0xhash" } = {}) {
   const sent = { statuses: [], toasts: 0 };
   const deps = {
     amountToWithdraw: DEPOSITED,
@@ -55,12 +55,11 @@ async function withdraw(typed, { neverConfirms = false, walletRejects = false, n
       return { nonce: 1 };
     },
     useRecentTransactionsStore: {
-      getState: () => ({ transactions: { [USER]: [{ id: "0xhash", hash: "0xfaster" }] } }),
+      getState: () => ({ transactions: entry ? { [USER]: [{ id: "0xhash", ...entry }] } : {} }),
     },
-    waitForSentTransaction: async ({ getHash }) => {
-      sent.waitedFor = getHash();
-      if (neverConfirms) throw new Error("timed out");
-      return { status: "success" };
+    waitForSentTransaction: async ({ getHashes }) => {
+      sent.waitedFor = getHashes();
+      return neverConfirms ? undefined : { status: "success", transactionHash: mined };
     },
     stringifyObject: (o) => o,
     getAbiItem: () => ({}),
@@ -117,49 +116,40 @@ function waitForSentTransaction() {
   return exported.waitForSentTransaction;
 }
 
-test("an RPC error while waiting does not end the wait", async () => {
+test("a canceled withdrawal is not shown as done", async () => {
+  const entry = { hash: "0xcancel", replacement: "cancelled" };
+  const canceled = await withdraw(10n, { entry, mined: "0xcancel" });
+  assert.deepEqual(canceled.waitedFor, ["0xhash", "0xcancel"]);
+  assert.equal(canceled.statuses.at(-1), "initial");
+  // The cancellation came too late: the withdrawal itself was mined.
+  const tooLate = await withdraw(10n, { entry, mined: "0xhash" });
+  assert.equal(tooLate.statuses.at(-1), "success");
+});
+
+async function waitFor(minedHash, { hashes = ["0x1", "0x2"], failFirst = 0 } = {}) {
   let calls = 0;
   const publicClient = {
-    waitForTransactionReceipt: async () => {
-      if (++calls < 3) throw new Error("RPC down");
-      return { status: "success" };
+    getTransactionReceipt: async ({ hash }) => {
+      if (++calls <= failFirst || hash !== minedHash) throw new Error("no receipt");
+      return { status: "success", transactionHash: hash };
     },
   };
-  const receipt = await waitForSentTransaction()({ getHash: () => "0x1", publicClient, retryDelay: 1 });
-  assert.equal(receipt.status, "success");
-  assert.equal(calls, 3);
+  return waitForSentTransaction()({
+    getHashes: () => hashes,
+    publicClient,
+    pollInterval: 1,
+    giveUpAfter: 50,
+  });
+}
+
+test("the wait accepts the first transaction or its replacement, whichever is mined", async () => {
+  assert.equal((await waitFor("0x1")).transactionHash, "0x1");
+  assert.equal((await waitFor("0x2")).transactionHash, "0x2");
 });
 
-test("after a speed-up the wait follows the new transaction", async () => {
-  const sent = await withdraw(10n);
-  assert.equal(sent.waitedFor, "0xfaster");
-
-  const asked = [];
-  let current = "0x1";
-  const publicClient = {
-    waitForTransactionReceipt: async ({ hash }) => {
-      asked.push(hash);
-      if (hash === "0x1") {
-        current = "0x2";
-        throw new Error("not found");
-      }
-      return { status: "success" };
-    },
-  };
-  await waitForSentTransaction()({ getHash: () => current, publicClient, retryDelay: 1 });
-  assert.deepEqual(asked, ["0x1", "0x2"]);
-});
-
-test("the wait gives up in the end", async () => {
-  const publicClient = {
-    waitForTransactionReceipt: async () => {
-      throw new Error("timed out");
-    },
-  };
-  await assert.rejects(
-    waitForSentTransaction()({ getHash: () => "0x1", publicClient, retryDelay: 1, giveUpAfter: 20 }),
-    /timed out/,
-  );
+test("RPC errors do not end the wait, but it gives up in the end", async () => {
+  assert.equal((await waitFor("0x1", { failFirst: 5 })).transactionHash, "0x1");
+  assert.equal(await waitFor("0x3"), undefined);
 });
 
 test("a rejected request can be tried again", async () => {

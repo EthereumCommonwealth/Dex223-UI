@@ -1,32 +1,34 @@
 import { Address, PublicClient, TransactionReceipt } from "viem";
 
-const RETRY_DELAY = 5000;
-const GIVE_UP_AFTER = 30 * 60 * 1000;
+const POLL_INTERVAL = 4000;
+const GIVE_UP_AFTER = 5 * 60 * 1000;
 
 /**
- * Waits for a transaction that is already broadcast. A timeout or an RPC error says nothing about
- * whether it was mined, so keep asking. Rejects only after `giveUpAfter`, e.g. when it was dropped.
- * `getHash` is read before each try: after a speed-up the node may no longer know the first hash.
+ * Waits until one of `getHashes()` is mined. A speed-up or cancellation gives a sent transaction a
+ * second hash and either one can be mined, so every try asks for all of them. A missing receipt or
+ * an RPC error says nothing about the transaction. Resolves to undefined after `giveUpAfter`.
  */
 export async function waitForSentTransaction({
-  getHash,
+  getHashes,
   publicClient,
-  retryDelay = RETRY_DELAY,
+  pollInterval = POLL_INTERVAL,
   giveUpAfter = GIVE_UP_AFTER,
 }: {
-  getHash: () => Address;
-  publicClient: Pick<PublicClient, "waitForTransactionReceipt">;
-  retryDelay?: number;
+  getHashes: () => Address[];
+  publicClient: Pick<PublicClient, "getTransactionReceipt">;
+  pollInterval?: number;
   giveUpAfter?: number;
-}): Promise<TransactionReceipt> {
+}): Promise<TransactionReceipt | undefined> {
   const deadline = Date.now() + giveUpAfter;
-  while (true) {
-    try {
-      return await publicClient.waitForTransactionReceipt({ hash: getHash() });
-    } catch (e) {
-      console.log(e);
-      if (Date.now() + retryDelay >= deadline) throw e;
-      await new Promise((resolve) => setTimeout(resolve, retryDelay));
-    }
+  while (Date.now() < deadline) {
+    const receipts = await Promise.all(
+      getHashes().map((hash) =>
+        publicClient.getTransactionReceipt({ hash }).catch(() => undefined),
+      ),
+    );
+    const mined = receipts.find(Boolean);
+    if (mined) return mined;
+    await new Promise((resolve) => setTimeout(resolve, pollInterval));
   }
+  return undefined;
 }
