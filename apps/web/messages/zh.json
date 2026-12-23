@@ -265,6 +265,7 @@
     "history_retry": "重试",
     "history_loading": "正在加载账户活动",
     "history_empty": "暂无交易",
+    "history_empty_unlisted": "此账户的活动仅可在区块浏览器中查看",
     "clear_browser_records": "清除浏览器记录",
     "full_history_link": "在区块浏览器中查看完整记录",
     "total_transactions": "交易总数：",

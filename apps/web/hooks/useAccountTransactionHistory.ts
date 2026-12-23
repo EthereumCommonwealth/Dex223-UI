@@ -116,11 +116,11 @@ export function useAccountTransactionHistory(address: Address | undefined, chain
     notifyOnNetworkStatusChange: true,
   });
 
-  const { rows, truncated } = useMemo(
+  const { rows, truncated, hasUnlisted } = useMemo(
     () =>
       data && address
         ? accountHistoryRows(data, [address.toLowerCase(), ROUTER_ADDRESS[chainId].toLowerCase()])
-        : { rows: [], truncated: false },
+        : { rows: [], truncated: false, hasUnlisted: false },
     [address, chainId, data],
   );
 
@@ -157,6 +157,7 @@ export function useAccountTransactionHistory(address: Address | undefined, chain
     /** What the last successful read returned is still listed, also when a later read fails. */
     hasChainData: Boolean(data),
     truncated,
+    hasUnlisted,
     refetch,
   };
 }

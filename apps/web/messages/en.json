@@ -53,6 +53,7 @@
     "history_retry": "Try again",
     "history_loading": "Loading account activity",
     "history_empty": "No transactions yet",
+    "history_empty_unlisted": "This account’s activity can only be seen on the block explorer",
     "clear_browser_records": "Clear browser records",
     "full_history_link": "See full history on the block explorer",
     "total_transactions": "Total transactions:",

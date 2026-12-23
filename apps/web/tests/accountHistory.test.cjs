@@ -107,6 +107,23 @@ test("only swaps that pay the account are its swaps", () => {
   );
 });
 
+test("an account with only unlisted activity is not reported as unused", () => {
+  const close = (n) => event(`0xc${n}`, n, WETH, "1", USDC, "-1", { recipient: MARGIN_MODULE });
+  assert.deepEqual(accountHistoryRows({ ...none, swaps: [close(9)] }), {
+    rows: [],
+    truncated: false,
+    hasUnlisted: true,
+  });
+  assert.equal(accountHistoryRows(none).hasUnlisted, false);
+
+  // The page is full of margin closes; the older deposit is still shown.
+  const { rows, truncated } = accountHistoryRows(
+    { ...none, swaps: [close(9), close(8)], mints: [event("0xm", 2, WETH, "1", USDC, "1")] },
+    2,
+  );
+  assert.deepEqual([rows.map((r) => r.hash), truncated], [["0xm"], true]);
+});
+
 test("adding, removing and collecting are told apart", () => {
   const collects = [
     { logIndex: "5", amount0: "7", amount1: "8", pool: { token0: WETH, token1: USDC } },
@@ -221,7 +238,7 @@ test("every language has the panel's strings", () => {
   const keys = Object.keys(
     JSON.parse(fs.readFileSync(path.join(web, "messages/en.json"), "utf8")).RecentTransactions,
   ).filter((k) => /^(history_|full_history|clear_browser|recorded_)/.test(k));
-  assert.equal(keys.length, 10);
+  assert.equal(keys.length, 11);
   for (const file of fs.readdirSync(path.join(web, "messages"))) {
     const strings = JSON.parse(
       fs.readFileSync(path.join(web, "messages", file), "utf8"),

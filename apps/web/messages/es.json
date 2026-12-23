@@ -265,6 +265,7 @@
     "history_retry": "Reintentar",
     "history_loading": "Cargando la actividad de la cuenta",
     "history_empty": "Aún no hay transacciones",
+    "history_empty_unlisted": "La actividad de esta cuenta solo puede verse en el explorador de bloques",
     "clear_browser_records": "Borrar registros del navegador",
     "full_history_link": "Ver el historial completo en el explorador de bloques",
     "total_transactions": "Total de transacciones:",

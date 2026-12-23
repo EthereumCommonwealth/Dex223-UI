@@ -265,6 +265,7 @@
     "history_retry": "Повторить",
     "history_loading": "Загрузка активности аккаунта",
     "history_empty": "Транзакций пока нет",
+    "history_empty_unlisted": "Активность этого аккаунта видна только в обозревателе блоков",
     "clear_browser_records": "Очистить записи браузера",
     "full_history_link": "Полная история в обозревателе блоков",
     "total_transactions": "Всего транзакций:",

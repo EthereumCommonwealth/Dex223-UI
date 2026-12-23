@@ -44,6 +44,7 @@ export default function AccountTransactions({
     isError,
     hasChainData,
     truncated,
+    hasUnlisted,
     refetch,
   } = useAccountTransactionHistory(address, chainId);
   const network = networkInfo[chainId].name;
@@ -118,7 +119,11 @@ export default function AccountTransactions({
 
       {!transactions.length && !isLoading && (
         <div className="flex-grow flex items-center justify-center bg-empty-no-transactions bg-right-top bg-no-repeat -mx-4 px-4 lg:-mx-5 lg:px-5 max-md:bg-size-180">
-          {!isError && <span className="text-secondary-text">{t("history_empty")}</span>}
+          {!isError && (
+            <span className="text-secondary-text text-center">
+              {t(hasUnlisted ? "history_empty_unlisted" : "history_empty")}
+            </span>
+          )}
         </div>
       )}
 

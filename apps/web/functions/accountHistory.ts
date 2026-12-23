@@ -131,9 +131,11 @@ function swapEnds(swaps: Swap[], ownRecipients: readonly string[]) {
 
 /**
  * One row per transaction, newest first. `truncated` is true when the account has older activity
- * than what was read. The three lists are read separately, so a full one says nothing about what
- * happened before its last row: rows from before that point are left out instead of showing, say,
- * old deposits with the swaps between them missing.
+ * than what was read, and `hasUnlisted` when swaps were left out (see swapEnds).
+ *
+ * The three lists are read separately, so a full one says nothing about what happened before its
+ * last row: rows from before that point are left out instead of showing, say, old deposits with the
+ * swaps between them missing.
  *
  * `ownRecipients` are the lowercased addresses a swap of the account pays out to: the account, and
  * the router, which receives wrapped ether to unwrap it for the account.
@@ -142,7 +144,7 @@ export function accountHistoryRows(
   data: AccountHistoryData,
   ownRecipients: readonly string[],
   pageSize: number = HISTORY_PAGE_SIZE,
-): { rows: AccountHistoryRow[]; truncated: boolean } {
+): { rows: AccountHistoryRow[]; truncated: boolean; hasUnlisted: boolean } {
   type Group = {
     timestamp: number;
     swaps: Swap[];
@@ -173,6 +175,7 @@ export function accountHistoryRows(
   });
 
   const rows: AccountHistoryRow[] = [];
+  let hasUnlisted = false;
   groups.forEach((g, hash) => {
     const base = { hash, timestamp: g.timestamp };
     if (g.mints.length) rows.push({ ...base, kind: "add", ...sumPair(g.mints) });
@@ -180,23 +183,22 @@ export function accountHistoryRows(
     else if (g.swaps.length) {
       const ends = swapEnds(g.swaps, ownRecipients);
       if (ends) rows.push({ ...base, kind: "swap", ...ends });
+      else hasUnlisted = true;
     } else if (g.collects.length) rows.push({ ...base, kind: "collect", ...sumPair(g.collects) });
   });
   rows.sort((a, b) => b.timestamp - a.timestamp);
 
   const fullLists = [data.swaps, data.mints, data.burns].filter((l) => l.length >= pageSize);
-  if (!fullLists.length) return { rows, truncated: false };
+  if (!fullLists.length) return { rows, truncated: false, hasUnlisted };
 
   const readBackTo = Math.max(
     ...fullLists.map((l) => Math.min(...l.map((e) => Number(e.timestamp)))),
   );
-  // The oldest transaction of a full list may itself be cut in half, so it is left out too, unless
-  // it is all there is.
+  // The oldest transaction of a full list may itself be cut in half, so it is left out too. When that
+  // leaves nothing (the newest activity is all unlisted, or happened at once), older rows with a gap
+  // before them are better than an account that looks unused.
   const complete = rows.filter((r) => r.timestamp > readBackTo);
-  return {
-    rows: complete.length ? complete : rows.filter((r) => r.timestamp >= readBackTo),
-    truncated: true,
-  };
+  return { rows: complete.length ? complete : rows, truncated: true, hasUnlisted };
 }
 
 type MergeableRow = { id: string; hash: string; timestamp?: number };
