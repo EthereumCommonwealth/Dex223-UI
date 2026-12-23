@@ -6,9 +6,9 @@ import { toAssetAmounts } from "@/app/[locale]/margin-trading/helpers/positionEr
 import useMarginGasEstimate from "@/app/[locale]/margin-trading/hooks/useMarginGasEstimate";
 import useMarginWalletClient from "@/app/[locale]/margin-trading/hooks/useMarginWalletClient";
 import {
+  getCloseKey,
   PositionCloseStatus,
-  usePositionCloseStatusStore,
-  useSubmittedCloseStore,
+  usePositionCloseStore,
 } from "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore";
 import { MarginPosition } from "@/app/[locale]/margin-trading/types";
 import { MARGIN_MODULE_ABI } from "@/config/abis/marginModule";
@@ -16,8 +16,8 @@ import { isMarginDeployed } from "@/config/modules";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { getMinedRevert, isUserRejection, toMarginRevert } from "@/functions/marginRevert";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
+import { refreshMarginQueries } from "@/hooks/useMarginModuleApolloClient";
 import { MARGIN_TRADING_ADDRESS } from "@/sdk_bi/addresses";
-import { useMarginRevertStore } from "@/stores/useMarginRevertStore";
 import {
   GasFeeModel,
   RecentTransactionTitleTemplate,
@@ -38,7 +38,6 @@ export default function usePositionClose({
   const { address } = useAccount();
   const publicClient = usePublicClient();
   const { addRecentTransaction } = useRecentTransactionsStore();
-  const setRevert = useMarginRevertStore((s) => s.setRevert);
 
   useMarginGasEstimate("closePosition", () => {
     return {
@@ -59,18 +58,9 @@ export default function usePositionClose({
       return;
     }
 
-    const submitted = { positionId: position.id, autoWithdraw };
-    useSubmittedCloseStore.getState().setSubmitted(submitted);
-    // The stores are shared: once another close is submitted, this one must not write to them.
-    const ifCurrent = (write: () => void) => {
-      if (useSubmittedCloseStore.getState().submitted === submitted) write();
-    };
-    const store = usePositionCloseStatusStore.getState();
-    const setStatus = (status: PositionCloseStatus) => ifCurrent(() => store.setStatus(status));
-
-    setRevert("close", undefined);
-    setStatus(PositionCloseStatus.INITIAL); // clears the hash of an earlier close
-    setStatus(PositionCloseStatus.PENDING_CLOSE);
+    const key = getCloseKey(chainId, position.id);
+    const { startClose, updateClose } = usePositionCloseStore.getState();
+    startClose(key, { status: PositionCloseStatus.PENDING_CLOSE, autoWithdraw });
 
     const params = {
       abi: MARGIN_MODULE_ABI,
@@ -130,15 +120,16 @@ export default function usePositionClose({
       closePositionHash = await walletClient.writeContract({ ...request, account: undefined });
     } catch (error) {
       if (isUserRejection(error)) {
-        setStatus(PositionCloseStatus.INITIAL);
+        updateClose(key, { status: PositionCloseStatus.INITIAL });
       } else {
-        ifCurrent(() => setRevert("close", toMarginRevert(error)));
-        setStatus(PositionCloseStatus.ERROR_CLOSE);
+        updateClose(key, {
+          status: PositionCloseStatus.ERROR_CLOSE,
+          revert: toMarginRevert(error),
+        });
       }
       return;
     }
-    setStatus(PositionCloseStatus.LOADING_CLOSE);
-    ifCurrent(() => store.setPositionCloseHash(closePositionHash));
+    updateClose(key, { status: PositionCloseStatus.LOADING_CLOSE, hash: closePositionHash });
 
     const transaction = await getTransactionWithRetries({
       hash: closePositionHash,
@@ -175,28 +166,16 @@ export default function usePositionClose({
     const receipt = await publicClient.waitForTransactionReceipt({ hash: closePositionHash });
 
     if (receipt.status === "success") {
+      refreshMarginQueries(chainId);
       const assets = await readResult(receipt).catch(() => undefined);
-      ifCurrent(() => {
-        store.setStatus(PositionCloseStatus.SUCCESS);
-        useSubmittedCloseStore.getState().setSubmitted({ ...submitted, assets });
-      });
+      updateClose(key, { status: PositionCloseStatus.SUCCESS, assets });
     } else {
       const revert = await getMinedRevert(publicClient, closePositionHash);
-      ifCurrent(() => setRevert("close", revert));
-      setStatus(PositionCloseStatus.ERROR_CLOSE);
+      updateClose(key, { status: PositionCloseStatus.ERROR_CLOSE, revert });
     }
 
     return;
-  }, [
-    addRecentTransaction,
-    address,
-    autoWithdraw,
-    chainId,
-    position,
-    publicClient,
-    setRevert,
-    walletClient,
-  ]);
+  }, [addRecentTransaction, address, autoWithdraw, chainId, position, publicClient, walletClient]);
 
   return { handlePositionClose };
 }

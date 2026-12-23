@@ -74,6 +74,29 @@ test("the result adds up both forms of a token and skips empty balances", () => 
   );
 });
 
+test("closing one position leaves the state of another alone", () => {
+  const store = { exports: {} };
+  const source = fs.readFileSync(
+    path.join(margin, "position/[id]/stores/usePositionCloseStatusStore.ts"),
+    "utf8",
+  );
+  const compiled = ts.transpileModule(source, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+  });
+  new Function("require", "module", "exports", compiled.outputText)(require, store, store.exports);
+  const { usePositionCloseStore, getCloseKey, PositionCloseStatus: status } = store.exports;
+  const { startClose, updateClose } = usePositionCloseStore.getState();
+  const [a, b] = [getCloseKey(1, 420), getCloseKey(1, 422)];
+  startClose(a, { status: status.PENDING_CLOSE, autoWithdraw: false });
+  updateClose(a, { status: status.LOADING_CLOSE, hash: "0xa" });
+  startClose(b, { status: status.PENDING_CLOSE, autoWithdraw: true });
+  assert.deepEqual(usePositionCloseStore.getState().closes[a], {
+    status: status.LOADING_CLOSE,
+    autoWithdraw: false,
+    hash: "0xa",
+  });
+});
+
 test("the owner's wallet decides about the assets, the closer's about the fee", () => {
   const p = position("0xb1", { fee: "0xb2" });
   assert.deepEqual(getPositionClosePayout(p, { ownerCanReceive: false, closerCanReceive: true }), {

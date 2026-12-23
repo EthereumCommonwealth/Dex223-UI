@@ -1,7 +1,8 @@
+import { Hash } from "viem";
 import { create } from "zustand";
 
-import { Currency } from "@/sdk_bi/entities/currency";
-import { createOperationStatusStore } from "@/stores/factories/createOperationStatusStore";
+import type { MarginRevert } from "@/functions/marginRevert";
+import type { Currency } from "@/sdk_bi/entities/currency";
 
 export enum PositionCloseStatus {
   INITIAL,
@@ -13,33 +14,39 @@ export enum PositionCloseStatus {
   SUCCESS,
 }
 
-export enum SwapError {
-  OUT_OF_GAS,
-  UNKNOWN,
-}
-
-export const usePositionCloseStatusStore = createOperationStatusStore({
-  initialStatus: PositionCloseStatus.INITIAL,
-  operations: ["positionClose"],
-  errorType: SwapError.UNKNOWN,
-});
-
-/**
- * The close the status above belongs to. The result view reads this, because the position reloads
- * and the wallet can change once the close is mined. `assets` is what the chain reports after it:
- * sent to the wallet that closed, or left in the contract without `autoWithdraw`. Undefined when
- * that could not be read.
- */
-export type SubmittedClose = {
-  positionId: number;
-  autoWithdraw: boolean;
+export type PositionCloseState = {
+  status: PositionCloseStatus;
+  hash?: Hash;
+  /** Why the close failed. */
+  revert?: MarginRevert;
+  /** What the close was sent with: the wallet can change before it is mined. */
+  autoWithdraw?: boolean;
+  /**
+   * What the chain reports after the close: sent to the wallet that closed, or left in the contract
+   * without `autoWithdraw`. Undefined when that could not be read.
+   */
   assets?: { asset: Currency; balance: bigint }[];
 };
 
-export const useSubmittedCloseStore = create<{
-  submitted?: SubmittedClose;
-  setSubmitted: (submitted: SubmittedClose) => void;
+const NOT_CLOSING: PositionCloseState = { status: PositionCloseStatus.INITIAL };
+
+export const getCloseKey = (chainId: number, positionId: number | string) =>
+  `${chainId}-${positionId}`;
+
+/** One record per position, so a close keeps its own state while another position is closed. */
+export const usePositionCloseStore = create<{
+  closes: Record<string, PositionCloseState>;
+  /** Starts a new record. */
+  startClose: (key: string, close: PositionCloseState) => void;
+  updateClose: (key: string, changes: Partial<PositionCloseState>) => void;
 }>((set) => ({
-  submitted: undefined,
-  setSubmitted: (submitted) => set({ submitted }),
+  closes: {},
+  startClose: (key, close) => set((s) => ({ closes: { ...s.closes, [key]: close } })),
+  updateClose: (key, changes) =>
+    set((s) => ({
+      closes: { ...s.closes, [key]: { ...(s.closes[key] ?? NOT_CLOSING), ...changes } },
+    })),
 }));
+
+export const usePositionCloseState = (key: string) =>
+  usePositionCloseStore((s) => s.closes[key] ?? NOT_CLOSING);
