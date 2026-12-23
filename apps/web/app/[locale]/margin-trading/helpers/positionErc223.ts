@@ -43,7 +43,8 @@ type Simulation = { status: "pending" | "error" | "success"; error: unknown };
 
 /**
  * An execution revert without one of the margin module's codes. viem also words an RPC node's
- * internal error as a revert, with that error as the reason, so the reason has to be a revert too.
+ * internal error as a revert, with that error as the reason. A revert with data (a wallet can refuse
+ * a token with a reason of its own) is real; without data the reason has to name a revert.
  */
 export function isUnexplainedRevert({ status, error }: Simulation): boolean {
   if (status !== "error" || !(error instanceof BaseError) || getMarginRevertCode(error)) {
@@ -51,7 +52,8 @@ export function isUnexplainedRevert({ status, error }: Simulation): boolean {
   }
   const revert = error.walk((e) => e instanceof ContractFunctionRevertedError);
   if (!(revert instanceof ContractFunctionRevertedError)) return false;
-  return !revert.reason || /revert/i.test(revert.reason);
+  const hasData = Boolean(revert.data || revert.signature);
+  return hasData || !revert.reason || /revert/i.test(revert.reason);
 }
 
 /**

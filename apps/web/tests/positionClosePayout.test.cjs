@@ -30,8 +30,8 @@ const failed = (cause) => ({
   status: "error",
   error: viem.getContractError(cause, { abi: [], args: [], functionName: "positionClose" }),
 });
-const revert = (message, code = 3) =>
-  failed(Object.assign(new viem.BaseError(message), { code, data: "0x", details: message }));
+const revert = (message, code = 3, data = "0x") =>
+  failed(Object.assign(new viem.BaseError(message), { code, data, details: message }));
 const offline = failed(new viem.HttpRequestError({ url: "https://rpc.example" }));
 const pending = { status: "pending", error: null };
 const success = { status: "success", error: null };
@@ -61,6 +61,15 @@ test("a failed second request does not go back to the close that is known to fai
     pickAutoWithdraw(revert("execution reverted"), revert("execution reverted: MM31")),
     false,
   );
+});
+
+test("a wallet that refuses the token with its own reason counts as not receiving it", () => {
+  const reason = viem.encodeErrorResult({
+    abi: viem.parseAbi(["error Error(string)"]),
+    args: ["not supported"],
+  });
+  assert.equal(pickAutoWithdraw(revert("not supported", 3, reason), success), false);
+  assert.equal(pickAutoWithdraw(revert("custom", 3, "0x12345678"), success), false);
 });
 
 test("an RPC node's internal error is not taken for a revert", () => {

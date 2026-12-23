@@ -237,7 +237,8 @@ export default function PositionCloseDialog({
     keeping,
     isOwnerCodeKnown ? isDelegatedCode(ownerCode) : undefined,
   );
-  const autoWithdraw = decided ?? true;
+  // Once sent, the dialog shows what was sent, also when the wallet changes meanwhile.
+  const autoWithdraw = (isInitialStatus ? decided : close.autoWithdraw) ?? true;
   // A close that simulates pays the fee too, whatever the wallet check says.
   const feeBlocked =
     !withdrawing.isSuccess &&
