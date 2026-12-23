@@ -1,12 +1,14 @@
 import { useCallback } from "react";
-import { getAbiItem } from "viem";
+import { getAbiItem, parseEventLogs, TransactionReceipt } from "viem";
 import { useAccount, usePublicClient } from "wagmi";
 
+import { toAssetAmounts } from "@/app/[locale]/margin-trading/helpers/positionErc223";
 import useMarginGasEstimate from "@/app/[locale]/margin-trading/hooks/useMarginGasEstimate";
 import useMarginWalletClient from "@/app/[locale]/margin-trading/hooks/useMarginWalletClient";
 import {
+  getCloseKey,
   PositionCloseStatus,
-  usePositionCloseStatusStore,
+  usePositionCloseStore,
 } from "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore";
 import { MarginPosition } from "@/app/[locale]/margin-trading/types";
 import { MARGIN_MODULE_ABI } from "@/config/abis/marginModule";
@@ -14,8 +16,8 @@ import { isMarginDeployed } from "@/config/modules";
 import { getTransactionWithRetries } from "@/functions/getTransactionWithRetries";
 import { getMinedRevert, isUserRejection, toMarginRevert } from "@/functions/marginRevert";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
+import { refreshMarginQueries } from "@/hooks/useMarginModuleApolloClient";
 import { MARGIN_TRADING_ADDRESS } from "@/sdk_bi/addresses";
-import { useMarginRevertStore } from "@/stores/useMarginRevertStore";
 import {
   GasFeeModel,
   RecentTransactionTitleTemplate,
@@ -23,21 +25,26 @@ import {
   useRecentTransactionsStore,
 } from "@/stores/useRecentTransactionsStore";
 
-export default function usePositionClose({ position }: { position: MarginPosition }) {
-  const { setStatus, setPositionCloseHash } = usePositionCloseStatusStore();
+export default function usePositionClose({
+  position,
+  autoWithdraw,
+}: {
+  position: MarginPosition;
+  /** Also send the remaining assets to the owner; see getPositionClosePayout. */
+  autoWithdraw: boolean;
+}) {
   const chainId = useCurrentChainId();
   const { data: walletClient } = useMarginWalletClient("closePosition");
   const { address } = useAccount();
   const publicClient = usePublicClient();
   const { addRecentTransaction } = useRecentTransactionsStore();
-  const setRevert = useMarginRevertStore((s) => s.setRevert);
 
   useMarginGasEstimate("closePosition", () => {
     return {
       abi: MARGIN_MODULE_ABI,
       address: MARGIN_TRADING_ADDRESS[chainId],
       functionName: "positionClose",
-      args: [BigInt(position.id), true],
+      args: [BigInt(position.id), autoWithdraw],
     };
   });
 
@@ -51,14 +58,57 @@ export default function usePositionClose({ position }: { position: MarginPositio
       return;
     }
 
-    setRevert("close", undefined);
-    setStatus(PositionCloseStatus.PENDING_CLOSE);
+    const key = getCloseKey(chainId, position.id);
+    const { startClose, updateClose } = usePositionCloseStore.getState();
+    startClose(key, { status: PositionCloseStatus.PENDING_CLOSE, isShown: true, autoWithdraw });
 
     const params = {
       abi: MARGIN_MODULE_ABI,
       address: MARGIN_TRADING_ADDRESS[chainId],
       functionName: "positionClose" as const,
-      args: [BigInt(position.id), true] as const,
+      args: [BigInt(position.id), autoWithdraw] as const,
+    };
+
+    const readResult = async (receipt: TransactionReceipt) => {
+      const { order } = position;
+      const currencies = [...position.assets, order.baseAsset, order.liquidationRewardAsset];
+      if (!autoWithdraw) {
+        const read = { ...params, args: [BigInt(position.id)] as const };
+        const [assets, balances] = await Promise.all([
+          publicClient.readContract({
+            ...read,
+            functionName: "getPositionAssets",
+            blockNumber: receipt.blockNumber,
+          }),
+          publicClient.readContract({
+            ...read,
+            functionName: "getPositionBalances",
+            blockNumber: receipt.blockNumber,
+          }),
+        ]);
+        return toAssetAmounts(
+          assets.map((asset, i) => ({ address: asset, amount: balances[i] })),
+          currencies,
+        );
+      }
+      // The assets go to the owner, the liquidation fee to whoever closes.
+      const isOwner = address.toLowerCase() === position.owner.toLowerCase();
+      const sent = parseEventLogs({
+        abi: MARGIN_MODULE_ABI,
+        eventName: "PositionWithdrawal",
+        logs: receipt.logs,
+      }).map(({ args }) => ({ address: args.asset, amount: args.quantity }));
+      return toAssetAmounts(
+        [
+          ...(isOwner ? sent : []),
+          {
+            address:
+              order.liquidationRewardAddress ?? order.liquidationRewardAsset.wrapped.address0,
+            amount: order.liquidationRewardAmount.value,
+          },
+        ],
+        currencies,
+      );
     };
 
     // Simulate first: a revert (MM29 not yet matured, MM30 liquidatable, MM31 holdings short of the
@@ -70,15 +120,16 @@ export default function usePositionClose({ position }: { position: MarginPositio
       closePositionHash = await walletClient.writeContract({ ...request, account: undefined });
     } catch (error) {
       if (isUserRejection(error)) {
-        setStatus(PositionCloseStatus.INITIAL);
+        updateClose(key, { status: PositionCloseStatus.INITIAL });
       } else {
-        setRevert("close", toMarginRevert(error));
-        setStatus(PositionCloseStatus.ERROR_CLOSE);
+        updateClose(key, {
+          status: PositionCloseStatus.ERROR_CLOSE,
+          revert: toMarginRevert(error),
+        });
       }
       return;
     }
-    setStatus(PositionCloseStatus.LOADING_CLOSE);
-    setPositionCloseHash(closePositionHash);
+    updateClose(key, { status: PositionCloseStatus.LOADING_CLOSE, hash: closePositionHash });
 
     const transaction = await getTransactionWithRetries({
       hash: closePositionHash,
@@ -115,26 +166,18 @@ export default function usePositionClose({ position }: { position: MarginPositio
     const receipt = await publicClient.waitForTransactionReceipt({ hash: closePositionHash });
 
     if (receipt.status === "success") {
-      setStatus(PositionCloseStatus.SUCCESS);
+      const assets = await readResult(receipt).catch(() => undefined);
+      updateClose(key, { status: PositionCloseStatus.SUCCESS, assets });
+      // In a list, the reloaded position replaces the card and its open dialog, so the dialog
+      // refreshes when it is closed.
+      if (!usePositionCloseStore.getState().closes[key]?.isShown) refreshMarginQueries(chainId);
     } else {
-      setRevert("close", await getMinedRevert(publicClient, closePositionHash));
-      setStatus(PositionCloseStatus.ERROR_CLOSE);
+      const revert = await getMinedRevert(publicClient, closePositionHash);
+      updateClose(key, { status: PositionCloseStatus.ERROR_CLOSE, revert });
     }
 
     return;
-  }, [
-    addRecentTransaction,
-    address,
-    chainId,
-    position.id,
-    position.loanAsset?.logoURI,
-    position.loanAsset.symbol,
-    publicClient,
-    setPositionCloseHash,
-    setRevert,
-    setStatus,
-    walletClient,
-  ]);
+  }, [addRecentTransaction, address, autoWithdraw, chainId, position, publicClient, walletClient]);
 
   return { handlePositionClose };
 }

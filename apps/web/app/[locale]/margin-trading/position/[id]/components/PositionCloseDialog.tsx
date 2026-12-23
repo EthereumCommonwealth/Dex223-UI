@@ -1,19 +1,27 @@
 import Alert from "@repo/ui/alert";
 import clsx from "clsx";
 import { useTranslations } from "next-intl";
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import { formatEther, formatGwei, formatUnits, isAddress } from "viem";
-import { useAccount, useSimulateContract } from "wagmi";
+import { useAccount, useBytecode, useSimulateContract } from "wagmi";
 
 import { useOpenMarginSwapForPosition } from "@/app/[locale]/margin-swap/hooks/useOpenMarginSwapForPosition";
 import MarginGasSettings from "@/app/[locale]/margin-trading/components/MarginGasSettings";
 import MarginRevertReason from "@/app/[locale]/margin-trading/components/MarginRevertReason";
 import { SimpleInfoBlock } from "@/app/[locale]/margin-trading/components/widgets/OrderInfoBlock";
+import {
+  isClosingFeeBlocked,
+  isUnexplainedRevert,
+  pickAutoWithdraw,
+} from "@/app/[locale]/margin-trading/helpers/positionErc223";
 import usePositionClose from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionClose";
 import usePositionStatus from "@/app/[locale]/margin-trading/position/[id]/hooks/usePositionStatus";
 import {
+  getCloseKey,
+  PositionCloseState,
   PositionCloseStatus,
-  usePositionCloseStatusStore,
+  usePositionCloseState,
+  usePositionCloseStore,
 } from "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore";
 import { MarginPosition } from "@/app/[locale]/margin-trading/types";
 import SwapDetailsRow from "@/app/[locale]/swap/components/SwapDetailsRow";
@@ -25,6 +33,7 @@ import Svg from "@/components/atoms/Svg";
 import TextField, { InputLabel } from "@/components/atoms/TextField";
 import Button, { ButtonColor, ButtonSize } from "@/components/buttons/Button";
 import RadioButton from "@/components/buttons/RadioButton";
+import Erc223ReceiveWarning from "@/components/common/Erc223ReceiveWarning";
 import OperationStepRow, {
   OperationRows,
   operationStatusToStepStatus,
@@ -35,10 +44,11 @@ import { isMarginDeployed } from "@/config/modules";
 import { IconName } from "@/config/types/IconName";
 import { formatFloat } from "@/functions/formatFloat";
 import { getMarginRevertCode } from "@/functions/marginRevert";
+import useCanReceiveERC223, { isDelegatedCode } from "@/hooks/useCanReceiveERC223";
 import useCurrentChainId from "@/hooks/useCurrentChainId";
+import { refreshMarginQueries } from "@/hooks/useMarginModuleApolloClient";
 import { MARGIN_TRADING_ADDRESS } from "@/sdk_bi/addresses";
 import { getTokenAddressForStandard } from "@/sdk_bi/standard";
-import { useMarginRevertStore } from "@/stores/useMarginRevertStore";
 
 type StepTextMap = {
   [key in OperationStepStatus]: string;
@@ -69,13 +79,26 @@ const closePositionSteps: OperationStepConfig[] = [
   },
 ];
 
-function PositionCloseActionButton({ position }: { position: MarginPosition }) {
+function PositionCloseActionButton({
+  position,
+  close: { status, hash, autoWithdraw: sentWithAutoWithdraw },
+  autoWithdraw,
+  isReady,
+  feeBlocked,
+}: {
+  position: MarginPosition;
+  close: PositionCloseState;
+  autoWithdraw: boolean;
+  /** False while it isn't known yet whether the assets can be sent with the close. */
+  isReady: boolean;
+  feeBlocked: boolean;
+}) {
   const t = useTranslations("Margin");
+  const tSwap = useTranslations("Swap");
   const { handlePositionClose } = usePositionClose({
     position,
+    autoWithdraw,
   });
-
-  const { status, positionCloseHash } = usePositionCloseStatusStore();
 
   if (status !== PositionCloseStatus.INITIAL) {
     return (
@@ -84,8 +107,16 @@ function PositionCloseActionButton({ position }: { position: MarginPosition }) {
           <OperationStepRow
             key={index}
             iconName={step.iconName}
-            hash={[positionCloseHash][index]}
-            statusTextMap={step.textMap}
+            hash={[hash][index]}
+            statusTextMap={
+              sentWithAutoWithdraw === false
+                ? {
+                    ...step.textMap,
+                    [OperationStepStatus.OPERATION_COMPLETED]:
+                      step.textMap[OperationStepStatus.STEP_COMPLETED],
+                  }
+                : step.textMap
+            }
             status={operationStatusToStepStatus({
               currentStatus: status,
               orderedSteps: closePositionSteps.flatMap((s) => [s.pending, s.loading, s.error]),
@@ -102,8 +133,19 @@ function PositionCloseActionButton({ position }: { position: MarginPosition }) {
     );
   }
 
+  if (feeBlocked) {
+    return (
+      <>
+        <Erc223ReceiveWarning className="mb-4" />
+        <Button disabled fullWidth>
+          {tSwap("wallet_cannot_receive_erc223")}
+        </Button>
+      </>
+    );
+  }
+
   return (
-    <Button onClick={() => handlePositionClose()} fullWidth>
+    <Button onClick={() => handlePositionClose()} disabled={!isReady} fullWidth>
       {t("close_margin_position")}
     </Button>
   );
@@ -126,7 +168,30 @@ export default function PositionCloseDialog({
   const t = useTranslations("Margin");
   const { address } = useAccount();
   const openMarginSwap = useOpenMarginSwapForPosition();
-  const { status } = usePositionCloseStatusStore();
+  const chainId = useCurrentChainId();
+  const closeKey = getCloseKey(chainId, position.id);
+  const close = usePositionCloseState(closeKey);
+  const { status } = close;
+
+  // A failed close is cleared when the dialog closes, so it can be tried again. A successful one
+  // stays: the position is closed, even while the page still loads that.
+  useEffect(() => {
+    if (!isOpen) return;
+    const { closes, updateClose } = usePositionCloseStore.getState();
+    if (closes[closeKey]) updateClose(closeKey, { isShown: true });
+    return () => {
+      const { closes, updateClose } = usePositionCloseStore.getState();
+      if (!closes[closeKey]) return;
+      updateClose(closeKey, { isShown: false });
+      if (closes[closeKey].status === PositionCloseStatus.SUCCESS) refreshMarginQueries(chainId);
+      setTimeout(() => {
+        const { closes, startClose } = usePositionCloseStore.getState();
+        if (closes[closeKey]?.status === PositionCloseStatus.ERROR_CLOSE) {
+          startClose(closeKey, { status: PositionCloseStatus.INITIAL });
+        }
+      }, 400);
+    };
+  }, [chainId, closeKey, isOpen]);
 
   const isInitialStatus = useMemo(() => status === PositionCloseStatus.INITIAL, [status]);
   const isFinalStatus = useMemo(
@@ -138,9 +203,50 @@ export default function PositionCloseDialog({
     [isFinalStatus, isInitialStatus],
   );
 
-  const [actionWithAssets, setActionWithAssets] = useState(ActionWithAssets.SEND_TO_ADDRESS);
   const [addressForAssets, setAddressForAssets] = useState<string>(position.owner);
   const { expectedBalance, actualBalance } = usePositionStatus(position);
+
+  const canReceiveFee = useCanReceiveERC223(address);
+  const simulation = {
+    abi: MARGIN_MODULE_ABI,
+    address: MARGIN_TRADING_ADDRESS[chainId],
+    functionName: "positionClose",
+    account: address,
+  } as const;
+  const canSimulate = isOpen && isInitialStatus && !!address && isMarginDeployed(chainId);
+  // A refetch puts a failed simulation back to pending, which would undo the choice in an open
+  // dialog. Opening the dialog again asks again.
+  const simulationQuery = { retry: 1, refetchOnWindowFocus: false, refetchOnReconnect: false };
+  const withdrawing = useSimulateContract({
+    ...simulation,
+    args: [BigInt(position.id), true],
+    query: { ...simulationQuery, enabled: canSimulate },
+  });
+  const keeping = useSimulateContract({
+    ...simulation,
+    args: [BigInt(position.id), false],
+    query: { ...simulationQuery, enabled: canSimulate && isUnexplainedRevert(withdrawing) },
+  });
+  const { data: ownerCode, isSuccess: isOwnerCodeKnown } = useBytecode({
+    address: position.owner,
+    // A failed read says nothing about the wallet, so it is asked again.
+    query: { enabled: isOpen, refetchInterval: (q) => (q.state.status === "error" ? 5000 : false) },
+  });
+  const decided = pickAutoWithdraw(
+    withdrawing,
+    keeping,
+    isOwnerCodeKnown ? isDelegatedCode(ownerCode) : undefined,
+  );
+  // Once sent, the dialog shows what was sent, also when the wallet changes meanwhile.
+  const autoWithdraw = (isInitialStatus ? decided : close.autoWithdraw) ?? true;
+  // A close that simulates pays the fee too, whatever the wallet check says.
+  const feeBlocked =
+    !withdrawing.isSuccess &&
+    !keeping.isSuccess &&
+    isClosingFeeBlocked(position.order, canReceiveFee);
+  const actionWithAssets = autoWithdraw
+    ? ActionWithAssets.SEND_TO_ADDRESS
+    : ActionWithAssets.RETURN_TO_CONTRACT;
 
   const positionOwnerReceive = useMemo(() => {
     const result: typeof position.assetsWithBalances = [];
@@ -162,7 +268,8 @@ export default function PositionCloseDialog({
         if (balance < BigInt(0)) balance = BigInt(0);
       }
 
-      if (isFeeToken) {
+      // The fee is paid to the wallet, never kept in the contract with the other assets.
+      if (isFeeToken && autoWithdraw) {
         balance += position.order.liquidationRewardAmount.value;
       }
 
@@ -173,32 +280,23 @@ export default function PositionCloseDialog({
       item.asset.equals(position.order.liquidationRewardAsset),
     );
 
-    if (!hasFeeToken && position.order.liquidationRewardAsset) {
+    if (!hasFeeToken && autoWithdraw && position.order.liquidationRewardAsset) {
       result.push({
         asset: position.order.liquidationRewardAsset,
         balance: position.order.liquidationRewardAmount.value,
       });
     }
 
-    return result;
-  }, [position, expectedBalance]);
+    return autoWithdraw ? result : result.filter(({ balance }) => balance);
+  }, [position, expectedBalance, autoWithdraw]);
 
   // positionClose sells the position's other holdings until the debt is covered
   // (Dex223MarginModule.positionClose -> _settle), for the borrower and for the lender after
   // maturity. So the dialog asks the contract instead of comparing only the base asset balance with
   // the debt, and shows "not enough to close" only when the close would revert MM31. The borrower
   // used to be sent to Margin swap even when the sale would have covered the debt.
-  const chainId = useCurrentChainId();
   const isOwner = address?.toLowerCase() === position.owner.toLowerCase();
-  const closeRevert = useMarginRevertStore((s) => s.reverts.close);
-  const { error: closeSimulationError, isSuccess: closeSimulates } = useSimulateContract({
-    abi: MARGIN_MODULE_ABI,
-    address: MARGIN_TRADING_ADDRESS[chainId],
-    functionName: "positionClose",
-    args: [BigInt(position.id), true],
-    account: address,
-    query: { enabled: isOpen && !!address && isMarginDeployed(chainId) },
-  });
+  const { error: closeSimulationError, isSuccess: closeSimulates } = withdrawing;
   const holdingsFallShort = getMarginRevertCode(closeSimulationError) === "MM31";
   // While the simulation loads, the borrower's view keeps the old base-asset comparison; the lender's
   // view shows the close (it simulates again before sending). Any other revert also shows the close
@@ -233,7 +331,8 @@ export default function PositionCloseDialog({
     <DrawerDialog isOpen={isOpen} setIsOpen={setIsOpen}>
       <DialogHeader onClose={() => setIsOpen(false)} title={t("close_margin_position")} />
       <div className={clsx(" card-spacing-x card-spacing-b w-full md:w-[600px]")}>
-        {contractCanClose ||
+        {!isInitialStatus ||
+        contractCanClose ||
         (baseAssetAmount != null &&
           expectedBalance != null &&
           baseAssetAmount >= expectedBalance) ? (
@@ -284,7 +383,7 @@ export default function PositionCloseDialog({
                     )}
                     <div className="my-4 border-b border-secondary-border w-full" />
                     {status === PositionCloseStatus.ERROR_CLOSE && (
-                      <MarginRevertReason revert={closeRevert} />
+                      <MarginRevertReason revert={close.revert} />
                     )}
                   </div>
                 </>
@@ -294,9 +393,13 @@ export default function PositionCloseDialog({
                   <div className="flex flex-col">
                     <div className="pt-4 px-5 pb-5 bg-tertiary-bg rounded-3">
                       <InputLabel
-                        label={t("you_will_receive")}
+                        label={autoWithdraw ? t("you_will_receive") : t("will_stay_in_contract")}
                         inputSize={InputSize.LARGE}
-                        tooltipText={t("you_will_receive_tooltip")}
+                        tooltipText={
+                          autoWithdraw
+                            ? t("you_will_receive_tooltip")
+                            : t("will_stay_in_contract_tooltip")
+                        }
                       />
                       <div className="flex flex-wrap gap-2 bg-quaternary-bg rounded-3 p-2">
                         {positionOwnerReceive?.map(({ asset, balance }, index) => (
@@ -328,8 +431,7 @@ export default function PositionCloseDialog({
                                 key={action}
                                 className="w-full h-10 py-2 min-h-10"
                                 isActive={actionWithAssets === action}
-                                onClick={() => setActionWithAssets(action)}
-                                disabled={action === ActionWithAssets.RETURN_TO_CONTRACT}
+                                disabled={actionWithAssets !== action}
                               >
                                 {
                                   {
@@ -361,7 +463,23 @@ export default function PositionCloseDialog({
                     )}
                   </div>
 
+                  {isInitialStatus && !autoWithdraw && !feeBlocked && (
+                    <div className="mt-4">
+                      <Alert
+                        type="warning"
+                        text={isOwner ? t("close_keep_warning") : t("close_keep_warning_lender")}
+                      />
+                    </div>
+                  )}
+
                   <div className="my-4">
+                    {!autoWithdraw && (
+                      <SwapDetailsRow
+                        tooltipText={t("liquidation_fee_to_wallet_tooltip")}
+                        title={t("liquidation_fee_to_wallet")}
+                        value={`${formatFloat(position.order.liquidationRewardAmount.formatted)} ${position.order.liquidationRewardAsset.symbol}`}
+                      />
+                    )}
                     <SwapDetailsRow
                       tooltipText={t("paid_back_to_lender_tooltip")}
                       title={t("paid_back_to_lender")}
@@ -375,32 +493,50 @@ export default function PositionCloseDialog({
               {!isInitialStatus && !isFinalStatus && (
                 <div className="my-4 h-px bg-secondary-border w-full" />
               )}
-              <PositionCloseActionButton position={position} />
+              <PositionCloseActionButton
+                position={position}
+                close={close}
+                autoWithdraw={autoWithdraw}
+                isReady={decided !== undefined}
+                feeBlocked={feeBlocked}
+              />
             </div>
             {isFinalStatus && status === PositionCloseStatus.SUCCESS && (
               <>
-                <div className="pt-4 px-5 pb-5 bg-tertiary-bg rounded-3 mt-4">
-                  <InputLabel
-                    label={t("you_received")}
-                    inputSize={InputSize.LARGE}
-                    tooltipText={t("you_received_tooltip")}
-                  />
-                  <div className="flex flex-wrap gap-2 bg-quaternary-bg rounded-3 p-2">
-                    {positionOwnerReceive?.map(({ asset, balance }, index) => (
-                      <div
-                        key={asset.wrapped.address0}
-                        className="border border-primary-border py-1 px-2 rounded-2"
-                      >
-                        <span className="text-primary-text">
-                          {balance
-                            ? formatFloat(formatUnits(balance, asset.decimals))
-                            : t("loading")}
-                        </span>{" "}
-                        {asset.symbol}
-                      </div>
-                    ))}
+                {!close.autoWithdraw && (
+                  <div className="mt-4">
+                    <Alert
+                      type="info"
+                      text={isOwner ? t("close_kept_info") : t("close_kept_info_lender")}
+                    />
                   </div>
-                </div>
+                )}
+                {!!close.assets?.length && (
+                  <div className="pt-4 px-5 pb-5 bg-tertiary-bg rounded-3 mt-4">
+                    <InputLabel
+                      label={close.autoWithdraw ? t("you_received") : t("remaining_in_contract")}
+                      inputSize={InputSize.LARGE}
+                      tooltipText={
+                        close.autoWithdraw
+                          ? t("you_received_tooltip")
+                          : t("will_stay_in_contract_tooltip")
+                      }
+                    />
+                    <div className="flex flex-wrap gap-2 bg-quaternary-bg rounded-3 p-2">
+                      {close.assets.map(({ asset, balance }) => (
+                        <div
+                          key={asset.wrapped.address0}
+                          className="border border-primary-border py-1 px-2 rounded-2"
+                        >
+                          <span className="text-primary-text">
+                            {formatFloat(formatUnits(balance, asset.decimals))}
+                          </span>{" "}
+                          {asset.symbol}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <div className="mt-4">
                   <SwapDetailsRow
                     tooltipText={t("paid_back_to_lender_tooltip")}

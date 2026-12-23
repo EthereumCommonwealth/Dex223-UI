@@ -27,11 +27,13 @@ export default function ClosedPositionInfoBlock({
       ? "-"
       : `+${formatFloat(formatUnits(interest, position.loanAsset.decimals))} ${position.loanAsset.symbol ?? ""}`.trim();
   }, [address, position]);
+  // Only the owner can withdraw; the contract refuses everyone else.
   const isTokensToWithdraw = useMemo(() => {
+    if (address?.toLowerCase() !== position.owner.toLowerCase()) return false;
     return position.assetsWithBalances.some((assetWithBalance) => {
       return !!assetWithBalance.balance && assetWithBalance.balance > BigInt(0);
     });
-  }, [position.assetsWithBalances]);
+  }, [address, position.assetsWithBalances, position.owner]);
 
   return (
     <div className="flex flex-col gap-5 px-4 sm:px-10 py-5 bg-primary-bg rounded-5">

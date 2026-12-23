@@ -22,6 +22,10 @@ const TOKEN_RECEIVED_ABI = [
   },
 ] as const;
 
+/** Whether `code` is that of an EIP-7702 account: its owner can switch it back to a plain one. */
+export const isDelegatedCode = (code: string | undefined) =>
+  Boolean(code?.toLowerCase().startsWith(EIP7702_DELEGATION_PREFIX));
+
 /**
  * Whether `account` can receive ERC-223 tokens.
  *
@@ -35,7 +39,7 @@ const TOKEN_RECEIVED_ABI = [
 export default function useCanReceiveERC223(account: Address | undefined): boolean {
   const { data: code } = useBytecode({ address: account, query: { enabled: Boolean(account) } });
 
-  const isDelegated = Boolean(code?.toLowerCase().startsWith(EIP7702_DELEGATION_PREFIX));
+  const isDelegated = isDelegatedCode(code);
 
   const { data: returned, isError } = useReadContract({
     address: account,

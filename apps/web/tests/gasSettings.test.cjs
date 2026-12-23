@@ -664,10 +664,8 @@ test("preview estimates populate the operation store and changed calldata clears
 const operationStoreMock = {
   "@/stores/factories/createOperationStatusStore": { createOperationStatusStore: () => {} },
 };
-const closeStatus = load(
-  `${marginRoot}position/[id]/stores/usePositionCloseStatusStore.ts`,
-  operationStoreMock,
-).PositionCloseStatus;
+const closeStore = load(`${marginRoot}position/[id]/stores/usePositionCloseStatusStore.ts`);
+const closeStatus = closeStore.PositionCloseStatus;
 const depositStore = load(
   `${marginRoot}position/[id]/stores/usePositionDepositStatusStore.ts`,
   operationStoreMock,
@@ -685,7 +683,6 @@ function flowHarness() {
   const statusStore = () => ({
     setStatus: (value) => states.push(value),
     setErrorType() {},
-    setPositionCloseHash() {},
     setBorrowHash() {},
   });
   const token = {
@@ -727,8 +724,13 @@ function flowHarness() {
     "@/app/[locale]/margin-trading/helpers/assetFunding": assetFunding,
     "@/app/[locale]/margin-trading/position/[id]/stores/usePositionCloseStatusStore": {
       PositionCloseStatus: closeStatus,
-      usePositionCloseStatusStore: statusStore,
+      getCloseKey: closeStore.getCloseKey,
+      usePositionCloseStore: closeStore.usePositionCloseStore,
     },
+    "@/app/[locale]/margin-trading/helpers/positionErc223": load(
+      `${marginRoot}helpers/positionErc223.ts`,
+      { "@/functions/marginRevert": marginRevertStub },
+    ),
     "@/app/[locale]/margin-trading/position/[id]/stores/usePositionDepositStatusStore": {
       PositionDepositStatus: depositStatus,
       SwapError,
@@ -750,6 +752,7 @@ function flowHarness() {
     "@/functions/getTransactionWithRetries": {},
     "@/hooks/useAllowance": { useStoreAllowance: () => ({ isAllowed: true }) },
     "@/hooks/useCurrentChainId": { default: () => chainId },
+    "@/hooks/useMarginModuleApolloClient": { refreshMarginQueries() {} },
     "@/sdk_bi/addresses": { MARGIN_TRADING_ADDRESS: { [chainId]: contract } },
     "@/sdk_bi/standard": tokenStandards,
     "@/stores/useRecentTransactionsStore": {
@@ -803,8 +806,9 @@ test("gas validation errors leave close, deposit and borrow in a retryable error
   const originalError = console.error;
   console.error = () => {};
   try {
-    await close({ position }).handlePositionClose();
-    assert.equal(states.at(-1), closeStatus.ERROR_CLOSE);
+    await close({ position, autoWithdraw: true }).handlePositionClose();
+    const { closes } = closeStore.usePositionCloseStore.getState();
+    assert.equal(closes[`${chainId}-${position.id}`].status, closeStatus.ERROR_CLOSE);
     await deposit({
       position,
       amount: "1",
