@@ -170,8 +170,7 @@ export default function useRemoveLiquidity() {
 
       const nonce = transaction.nonce;
 
-      const tokenAIsToken0 =
-        position ? tokenA.wrapped.equals(position.pool.token0.wrapped) : true;
+      const tokenAIsToken0 = position ? tokenA.wrapped.equals(position.pool.token0.wrapped) : true;
       const currency0 = tokenAIsToken0 ? tokenA : tokenB;
       const currency1 = tokenAIsToken0 ? tokenB : tokenA;
 
