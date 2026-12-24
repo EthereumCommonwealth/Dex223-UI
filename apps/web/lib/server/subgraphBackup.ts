@@ -3,7 +3,7 @@ import { createRateLimiter } from "./rateLimit";
 /** A second copy of a subgraph, and the build (deployment ID) it must be running to be used. */
 export type SubgraphBackup = { url: string; deployment: string };
 
-/** How far behind the chain a backup answer may be. */
+/** How far behind the chain an answer may be when it is read. It is then reused for a minute. */
 const MAX_LAG_SECONDS = 2 * 60;
 /** Build and indexing errors rarely change. Freshness is checked on every answer. */
 const STATE_TTL_MS = 5 * 60_000;
@@ -15,7 +15,7 @@ const ANSWER_TTL_MS = 60_000;
 const MAX_CACHED_ANSWERS = 100;
 /** Studio allows 3,000 queries a day. Caps what one server instance, and one visitor, spends. */
 const QUERIES_PER_MINUTE = 40;
-const QUERIES_PER_MINUTE_PER_IP = 10;
+const QUERIES_PER_MINUTE_PER_IP = 20;
 const CHECK_TIMEOUT_MS = 4_000;
 const QUERY_TIMEOUT_MS = 8_000;
 
@@ -106,13 +106,14 @@ export function createBackupClient(now: () => number = Date.now): AskBackup {
   const read = async (backup: SubgraphBackup, body: string, fetchImpl: typeof fetch) => {
     try {
       const answer = await query(fetchImpl, backup.url, body, QUERY_TIMEOUT_MS);
+      if (answer.data && isCurrent(answer.indexedAt)) return answer.text;
+      answers.delete(answerKey(backup, body));
       // Refused: nothing wrong with the backup, but nothing to serve either.
       if (!answer.data) return null;
-      if (isCurrent(answer.indexedAt)) return answer.text;
     } catch {
       // Down, or out of its daily quota.
+      answers.delete(answerKey(backup, body));
     }
-    answers.delete(answerKey(backup, body));
     states.set(backup.url, {
       at: now(),
       ttl: NO_ANSWER_TTL_MS,
@@ -122,12 +123,15 @@ export function createBackupClient(now: () => number = Date.now): AskBackup {
   };
 
   return async (backup, body, ip, fetchImpl) => {
-    if ((await stateOf(backup, fetchImpl)) !== "usable") return null;
-
     // The same query from many tabs costs one request.
     const key = answerKey(backup, body);
     const known = answers.get(key);
     if (known && fresh(known)) return known.value;
+
+    if ((await stateOf(backup, fetchImpl)) !== "usable") return null;
+    // Another request may have asked while the state was being read.
+    const asked = answers.get(key);
+    if (asked && fresh(asked)) return asked.value;
 
     if (!quotaPerIp.take(ip, 1, now()) || !quota.take(backup.url, 1, now())) return null;
     answers.forEach((entry, k) => {

@@ -168,7 +168,8 @@ function withBackup({ gateway, backup, check, clock = Date.now, ...state }) {
       return studio({ data: { _meta: { deployment, hasIndexingErrors } } }, lag);
     }
     seen.backup += 1;
-    return backup ? backup() : studio({ data: { pools: [{ id: "0xbackup" }] } }, answerLag);
+    const answer = () => studio({ data: { pools: [{ id: "0xbackup" }] } }, answerLag);
+    return backup ? backup(answer) : answer();
   };
   const options = {
     apiKey: GRAPH_KEY,
@@ -244,12 +245,6 @@ test("subgraph backup: not asked when the gateway answered or the query is at fa
     "future block": () =>
       json({
         errors: [{ message: "bad indexers: {0x0a: Unavailable(missing block: 9, latest: 8)}" }],
-      }),
-    "undefined fragment": () =>
-      json({
-        errors: [
-          { message: "bad indexers: {0x0a: BadResponse(expected value at line 1 column 1)}" },
-        ],
       }),
     "firewall page": () => new Response("<!DOCTYPE html>", { status: 403 }),
   };
@@ -348,7 +343,7 @@ test("subgraph backup: upstream text cannot add a line to the log", async () => 
   });
 });
 
-test("subgraph backup: at most 10 queries a minute per visitor and 40 per instance", async () => {
+test("subgraph backup: at most 20 queries a minute per visitor and 40 per instance", async () => {
   await quiet(async () => {
     const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER) });
     let n = 0;
@@ -357,7 +352,7 @@ test("subgraph backup: at most 10 queries a minute per visitor and 40 per instan
       const query = { query: `{ pools(skip: ${n}) { id } }` };
       return Boolean((await (await ask("exchange-mainnet", query, ip)).json()).data);
     };
-    for (let i = 0; i < 15; i += 1) assert.equal(await answered("198.51.100.1"), i < 10);
+    for (let i = 0; i < 25; i += 1) assert.equal(await answered("198.51.100.1"), i < 20);
     assert.equal(await answered("198.51.100.2"), true, "another visitor is still served");
     for (let i = 0; i < 60; i += 1) await answered(`192.0.2.${i}`);
     assert.equal(seen.backup, 40);
@@ -369,13 +364,21 @@ test("subgraph backup: rests for seconds after a failed query, not after a refus
     let now = Date.now();
     const other = { query: "{ tokens { id } }" };
     const options = { gateway: () => json(NO_INDEXER), clock: () => now };
-    const down = withBackup({ ...options, backup: () => json({ error: "rate limit" }, 429) });
+    let limited = false;
+    const down = withBackup({
+      ...options,
+      backup: (answer) => (limited ? json({ error: "rate limit" }, 429) : answer()),
+    });
+    await down.ask("exchange-mainnet", { query: "{ bundles { id } }" });
+    limited = true;
     await down.ask();
     await down.ask("exchange-mainnet", other);
-    assert.deepEqual([down.seen.check, down.seen.backup], [1, 1]);
+    assert.deepEqual([down.seen.check, down.seen.backup], [1, 2]);
+    const cached = await down.ask("exchange-mainnet", { query: "{ bundles { id } }" });
+    assert.ok((await cached.json()).data, "an answer from before is still served");
     now += 6_000;
     await down.ask();
-    assert.deepEqual([down.seen.check, down.seen.backup], [2, 2]);
+    assert.deepEqual([down.seen.check, down.seen.backup], [2, 3]);
 
     const refused = () => json({ errors: [{ message: "Type `Pool` has no field `nope`" }] });
     const up = withBackup({ ...options, backup: refused });

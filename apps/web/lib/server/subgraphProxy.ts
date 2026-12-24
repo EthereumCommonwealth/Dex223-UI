@@ -25,7 +25,7 @@ const GATEWAY_FAILURE =
 // Mistakes in the query that the gateway reports as "bad indexers", because every indexer refuses
 // them. The backup would refuse them too.
 const QUERY_MISTAKE =
-  /argument must be|has no field|no value provided|invalid value provided|missing block|expected value at line/i;
+  /argument must be|has no field|no value provided|invalid value provided|missing block/i;
 
 // Queries the page answers from the chain itself when they fail, which beats a delayed copy:
 // PoolsState holds the prices swaps and positions are built on (hooks/useFetchPoolsData.ts).
