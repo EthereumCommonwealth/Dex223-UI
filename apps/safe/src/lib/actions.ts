@@ -11,7 +11,8 @@ import {
 
 import { ABIS, CONTRACTS, findContract, type Known } from "../config/contracts";
 import type { ChainId } from "../config/network";
-import type { Impact } from "./describe";
+import { type Impact, STATE_ABI } from "./describe";
+import { read } from "./rpc";
 import { SAFE_ABI, type SafeState } from "./safe";
 
 export type FieldType =
@@ -296,7 +297,7 @@ function listingActions(chain: ChainId, { address: to, name: group }: Known): Ac
       id: `${to}:price`,
       group,
       title: "Set a listing price",
-      detail: "Zero stops accepting that asset",
+      detail: "Zero stops accepting that asset. The last price cannot be removed",
       impact: "medium",
       fields: [
         { key: "asset", label: "Paid with", type: "asset" },
@@ -469,7 +470,14 @@ function safeActions(chain: ChainId): Action[] {
   ];
 }
 
-export function actionsFor(chain: ChainId): Action[] {
+/** Factories the Safe owns itself. The others are reached through the collector that owns them. */
+export async function factoriesHeldBy(chain: ChainId, safe: Address): Promise<Address[]> {
+  const factories = CONTRACTS[chain].filter((c) => c.kind === "factory").map((c) => c.address);
+  const owners = await Promise.all(factories.map((f) => read(chain, f, STATE_ABI, "owner")));
+  return factories.filter((_, i) => isAddressEqual(owners[i]!, safe));
+}
+
+export function actionsFor(chain: ChainId, held: readonly Address[] = []): Action[] {
   const contracts = CONTRACTS[chain];
   const collectorOf = (factory: Address) =>
     contracts.find((c) => c.factory && isAddressEqual(c.factory, factory));
@@ -479,7 +487,10 @@ export function actionsFor(chain: ChainId): Action[] {
         case "collector":
           return collectorActions(c);
         case "factory":
-          return factoryActions(c, collectorOf(c.address));
+          return factoryActions(
+            c,
+            held.some((h) => isAddressEqual(h, c.address)) ? undefined : collectorOf(c.address),
+          );
         case "listing":
           return listingActions(chain, c);
         case "oracle":

@@ -2,7 +2,14 @@ import { type FormEvent, Fragment, useEffect, useMemo, useRef, useState } from "
 
 import { CONTRACTS } from "../config/contracts";
 import type { ChainId } from "../config/network";
-import { type Action, actionsFor, type Field, FieldError, type Values } from "../lib/actions";
+import {
+  type Action,
+  actionsFor,
+  factoriesHeldBy,
+  type Field,
+  FieldError,
+  type Values,
+} from "../lib/actions";
 import { feeText } from "../lib/describe";
 import { pinnedSafe } from "../lib/evaluate";
 import { proposalHash } from "../lib/link";
@@ -183,16 +190,20 @@ function Form({ action, chain, safe }: { action: Action; chain: ChainId; safe: S
 }
 
 export function NewProposal({ chain }: { chain: ChainId }) {
-  const actions = useMemo(() => actionsFor(chain), [chain]);
   const [id, setId] = useState<string | null>(null);
   const details = useRef<HTMLDivElement>(null);
   // On a phone the form sits below the whole list, so bring it into view.
   useEffect(() => {
     if (id) details.current?.scrollIntoView({ block: "nearest" });
   }, [id]);
-  const { data: safe, error, loading, reload } = useLoad(() => pinnedSafe(chain), [chain]);
+  const { data, error, loading, reload } = useLoad(async () => {
+    const safe = await pinnedSafe(chain);
+    return { safe, held: safe?.ok ? await factoriesHeldBy(chain, safe.address) : [] };
+  }, [chain]);
+  const actions = useMemo(() => actionsFor(chain, data?.held), [chain, data]);
   if (loading) return <Loading>Checking the Safe on every node</Loading>;
-  if (error || safe === undefined) return <NodeProblem error={error} retry={reload} />;
+  if (error || !data) return <NodeProblem error={error} retry={reload} />;
+  const { safe } = data;
   if (safe === null || !safe.ok) {
     return (
       <Notice icon="shield" title="Proposals are off">

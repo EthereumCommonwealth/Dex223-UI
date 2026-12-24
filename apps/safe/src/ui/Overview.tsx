@@ -218,6 +218,24 @@ export function Overview({ chain }: { chain: ChainId }) {
           )}
           <Card title="Safe checks">
             <CheckList checks={safe.checks} />
+            {safe.ok && safe.nonce > 0n && (
+              <p className="alert warn">
+                <Icon name="warning" size={18} />
+                <span>
+                  This app never signs a delegatecall, the one kind of call that could hide a module
+                  or an owner. If a proposal was ever signed in another app, check its{" "}
+                  {String(safe.nonce)} past {safe.nonce === 1n ? "transaction" : "transactions"}{" "}
+                  <a
+                    href={`${CHAINS[chain].explorer}/address/${safe.address}#internaltx`}
+                    target="_blank"
+                    rel="noreferrer noopener"
+                  >
+                    on Etherscan
+                  </a>
+                  .
+                </span>
+              </p>
+            )}
           </Card>
         </div>
         {safe.ok && (

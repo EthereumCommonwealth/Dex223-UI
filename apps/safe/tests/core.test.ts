@@ -19,7 +19,7 @@ import { privateKeyToAccount } from "viem/accounts";
 import { ABIS, CONTRACTS } from "../src/config/contracts";
 import { type ChainId, NODES } from "../src/config/network";
 import { actionsFor, type Values } from "../src/lib/actions";
-import { explain } from "../src/lib/describe";
+import { confirmsAddress, explain } from "../src/lib/describe";
 import { decodeProposal, encodeProposal, payloadFromInput, proposalHash } from "../src/lib/link";
 import {
   encodeExecution,
@@ -320,6 +320,41 @@ test("ownership and money always need the address typed", () => {
     assert.equal(described(tx).confirm?.address, outsider.address);
   }
   assert.match(refusal(make({ to: zeroAddress, value: 5n, data: "0x" })), /Unusable recipient/);
+});
+
+test("typing one end of an address is not enough", () => {
+  const address: Address = "0x9A3f04C1b2D7e8F5a6B0c1D2e3F4a5B6c7d841C7";
+  for (const text of [
+    address,
+    address.toLowerCase(),
+    "9a3f04c1c7d841c7",
+    " 0x9A3f 04C1 … c7d8 41C7 ",
+    "0x9A3f04C1...c7d841C7",
+  ]) {
+    assert.equal(confirmsAddress(text, address), true, text);
+  }
+  for (const text of [
+    "",
+    "0x",
+    "d841C7",
+    "c7d841C7",
+    "9a3f04c1",
+    "9a3f04c1c7d841c8",
+    "0x9a3f…41C7",
+  ]) {
+    assert.equal(confirmsAddress(text, address), false, text);
+  }
+});
+
+test("a factory the Safe owns itself is called directly", () => {
+  const id = `${FACTORY_V1.address}:tier`;
+  const build = (held: Address[]) =>
+    actionsFor(1, held)
+      .find((a) => a.id === id)!
+      .build({ fee: "100", spacing: "1" }, state);
+  assert.equal(build([]).to, COLLECTOR.address);
+  assert.equal(build([FACTORY_V1.address]).to, FACTORY_V1.address);
+  assert.equal(described(make(build([FACTORY_V1.address]))).impact, "medium");
 });
 
 test("listing web addresses cannot hide characters", () => {

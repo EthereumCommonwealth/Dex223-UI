@@ -32,7 +32,7 @@ export interface Description {
   contract: string;
   signature: string;
   params: Param[];
-  /** High impact: the signer types the end of this address. */
+  /** High impact: the signer types both ends of this address. */
   confirm?: { label: string; address: Address };
   /** The value on chain that this transaction changes. */
   change?: { read: () => Promise<string>; after: string };
@@ -56,7 +56,13 @@ export const STATE_ABI = parseAbi([
   "function defaultFeeProtocol1() view returns (uint8)",
   "function feeAmountTickSpacing(uint24) view returns (int24)",
   "function url() view returns (string)",
-  "function factory() view returns (address)",
+  // Pools return the ERC-20 and the ERC-223 address. Only the first is needed.
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function fee() view returns (uint24)",
+  "function getPool(address,address,uint24) view returns (address)",
+  "struct Price { address token; uint256 price; }",
+  "function getPrices() view returns (Price[])",
   "function minLiquidity(address,address) view returns (uint128)",
   "function balanceOf(address) view returns (uint256)",
 ]);
@@ -100,6 +106,9 @@ const amountText = (chain: ChainId, token: Address, amount: bigint) => {
     : `${amount} (smallest units; this token is not on the app's list)`;
 };
 
+const priceText = (chain: ChainId, token: Address, price = 0n) =>
+  price === 0n ? "Not accepted" : amountText(chain, token, price);
+
 const needsCode =
   (chain: ChainId, address: Address, what: string) => async (): Promise<Check[]> => {
     const isWallet = isWalletCode(await getCode(chain, address));
@@ -126,6 +135,53 @@ const ownerCheck = (chain: ChainId, address: Address) => async (): Promise<Check
       ]
     : [];
 };
+
+async function poolInFactory(chain: ChainId, factory: Address | undefined, pool: Address) {
+  if (!factory) return false;
+  try {
+    const [token0, token1, fee] = await Promise.all([
+      read(chain, pool, STATE_ABI, "token0"),
+      read(chain, pool, STATE_ABI, "token1"),
+      read(chain, pool, STATE_ABI, "fee"),
+    ]);
+    const known = await read(chain, factory, STATE_ABI, "getPool", [token0, token1, fee]);
+    return isAddressEqual(known, pool);
+  } catch (e) {
+    // Node trouble is not an answer. Anything else means that it does not behave like a pool.
+    if (e instanceof NodesError) throw e;
+    return false;
+  }
+}
+
+/** Without any price left, a listing contract lists every token for free. */
+async function priceChecks(
+  chain: ChainId,
+  listing: Address,
+  token: Address,
+  price: bigint,
+): Promise<Check[]> {
+  const prices = await read(chain, listing, STATE_ABI, "getPrices");
+  const others = prices.filter((p) => !isAddressEqual(p.token, token));
+  if (price === 0n && prices.length > 0 && others.length === 0) {
+    return [
+      {
+        state: "fail",
+        title: "Listing would become free for everyone",
+        detail: "This is the only price left. Set a price in another asset first.",
+      },
+    ];
+  }
+  if (price > 0n && prices.length === 0) {
+    return [
+      {
+        state: "warn",
+        title: "Listing here is free today",
+        detail: "It has no price yet. This one would make it paid.",
+      },
+    ];
+  }
+  return [];
+}
 
 interface Context {
   chain: ChainId;
@@ -168,7 +224,7 @@ const transferOwnership = (
         : `The new address gets full control right away. The Safe cannot take it back.${collectorLoses}`,
     impact: "high",
     params: [{ name: "New owner", value: label(chain, next) }],
-    confirm: { label: "New owner ends with", address: next },
+    confirm: { label: "New owner", address: next },
     change: {
       read: async () =>
         label(
@@ -268,7 +324,7 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
         summary: "Every later fee collection, from every pool, is paid to this address.",
         impact: "high",
         params: [{ name: "New destination", value: label(chain, revenue) }],
-        confirm: { label: "New destination ends with", address: revenue },
+        confirm: { label: "New destination", address: revenue },
         change: {
           read: async () => label(chain, await read(chain, contract.address, STATE_ABI, "revenue")),
           after: label(chain, revenue),
@@ -325,17 +381,15 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
           { name: "Keep when the default changes", value: custom ? "Yes" : "No" },
         ],
         check: async () => {
-          const factory = await read(chain, pool, STATE_ABI, "factory").catch((e: unknown) => {
-            if (e instanceof NodesError) throw e;
-            return null;
-          });
-          return factory && contract.factory && isAddressEqual(factory, contract.factory)
+          // A fake pool can name any factory as its own, so the factory is asked instead.
+          const registered = await poolInFactory(chain, contract.factory, pool);
+          return registered
             ? []
             : [
                 {
                   state: "fail",
                   title: "Not a DEX223 pool",
-                  detail: "This address does not name the collector's factory as its own.",
+                  detail: "The collector's factory does not know this address as one of its pools.",
                 },
               ];
         },
@@ -420,6 +474,18 @@ function describeListing(context: Context, contract: Known, data: Hex): Core {
           },
           { name: "Price", value: price === 0n ? "Removed" : amountText(chain, token, price) },
         ],
+        change: {
+          read: async () => {
+            const prices = await read(chain, contract.address, STATE_ABI, "getPrices");
+            return priceText(
+              chain,
+              token,
+              prices.find((p) => isAddressEqual(p.token, token))?.price,
+            );
+          },
+          after: priceText(chain, token, price),
+        },
+        check: () => priceChecks(chain, contract.address, token, price),
       };
     }
     case "extractTokens": {
@@ -462,7 +528,7 @@ function describeOracle(context: Context, contract: Known, data: Hex): Core {
           { name: "Token B", value: label(chain, b) },
           { name: "Minimum liquidity", value: String(minimum) },
         ],
-        confirm: { label: "Token A ends with", address: a },
+        confirm: { label: "Token A", address: a },
       };
     }
   }
@@ -488,7 +554,7 @@ function describeSend(chain: ChainId, safe: SafeState, to: Address, amount: stri
       { name: "Recipient", value: label(chain, to) },
       { name: "Amount", value: amount },
     ],
-    confirm: { label: "Recipient ends with", address: to },
+    confirm: { label: "Recipient", address: to },
     ...(known && {
       check: async () => [
         {
@@ -531,7 +597,7 @@ function describeSafe({ chain, safe }: Context, tx: SafeTx): Core {
         "Applies to every later transaction. Signing in this app stays off afterwards until the published owner list is updated.",
       impact: "high",
       params: [{ name: "Signatures needed", value: String(next) }],
-      confirm: { label: "This Safe's address ends with", address: safe.address },
+      confirm: { label: "This Safe's address", address: safe.address },
       change: {
         read: async () => String(await read(chain, safe.address, SAFE_ABI, "getThreshold")),
         after: String(next),
@@ -559,7 +625,7 @@ function describeSafe({ chain, safe }: Context, tx: SafeTx): Core {
       { name: "Remove", value: label(chain, oldOwner) },
       { name: "Add", value: label(chain, newOwner) },
     ],
-    confirm: { label: "New owner ends with", address: newOwner },
+    confirm: { label: "New owner", address: newOwner },
     check: async () =>
       isWalletCode(await getCode(chain, newOwner))
         ? []
@@ -571,6 +637,21 @@ function describeSafe({ chain, safe }: Context, tx: SafeTx): Core {
             },
           ],
   };
+}
+
+const EDGE = 8;
+
+/**
+ * True for the first 8 and last 8 characters after 0x, or the whole address. An address with one
+ * matching end is found in minutes on a normal computer. Sixteen characters are out of reach.
+ */
+export function confirmsAddress(typed: string, address: Address): boolean {
+  const text = typed
+    .toLowerCase()
+    .replace(/^\s*0x/, "")
+    .replace(/[^0-9a-z]/g, "");
+  const full = address.slice(2).toLowerCase();
+  return text === full || text === full.slice(0, EDGE) + full.slice(-EDGE);
 }
 
 /** Works out what a transaction does from its call data alone. */

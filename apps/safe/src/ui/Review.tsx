@@ -3,6 +3,7 @@ import { type Address, formatEther, getAddress, type Hex, isAddressEqual } from 
 
 import { CHAINS } from "../config/chains";
 import { PINS } from "../config/network";
+import { confirmsAddress } from "../lib/describe";
 import { evaluate, type Ready, sameView } from "../lib/evaluate";
 import { type Proposal, proposalHash } from "../lib/link";
 import { getReceipt, NodesError, read, RevertError } from "../lib/rpc";
@@ -327,8 +328,7 @@ function Panel({
   const wrongChain = connection !== null && connection.chain !== tx.chain;
   const enough = signatures.length >= safe.threshold;
   const confirm = description?.confirm;
-  const ending = confirm ? getAddress(confirm.address).slice(-6) : "";
-  const typedOk = !confirm || typed.trim().toLowerCase() === ending.toLowerCase();
+  const typedOk = !confirm || confirmsAddress(typed, confirm.address);
 
   const verified = signatures.map((s) => s.signature);
   const link = () =>
@@ -486,14 +486,15 @@ function Panel({
             <span>{confirm.label}</span>
             <input
               value={typed}
-              maxLength={8}
+              maxLength={60}
+              className="mono"
               autoComplete="off"
               spellCheck={false}
               onChange={(e) => setTyped(e.target.value)}
             />
             <small>
-              Get the address from the owner who proposed this, by voice or video, and type its last
-              6 characters.
+              Ask the owner who proposed this for the address, by voice or video. Type its first 8
+              and last 8 characters after 0x. Do not copy them from this page.
             </small>
           </label>
         )}

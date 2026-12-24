@@ -2,11 +2,19 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 
-import { type Address, encodeFunctionData, getAddress, type Hex, parseAbi, toHex } from "viem";
+import {
+  type Address,
+  encodeFunctionData,
+  getAddress,
+  type Hex,
+  parseAbi,
+  toHex,
+  zeroAddress,
+} from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
-import { CONTRACTS } from "../src/config/contracts";
-import { actionsFor, type Values } from "../src/lib/actions";
+import { ABIS, CONTRACTS } from "../src/config/contracts";
+import { actionsFor, factoriesHeldBy, type Values } from "../src/lib/actions";
 import { STATE_ABI } from "../src/lib/describe";
 import { evaluate, pinnedSafe, type Ready, sameView } from "../src/lib/evaluate";
 import type { Proposal } from "../src/lib/link";
@@ -28,6 +36,9 @@ const accounts = [1, 2, 3, 4].map((n) => privateKeyToAccount(testKey(n)));
 const collector = CONTRACTS[CHAIN].find((c) => c.kind === "collector")!;
 const factory = CONTRACTS[CHAIN].find((c) => c.kind === "factory")!;
 const sender = accounts[0]!.address;
+/** A pool of the live factory, and one of a newer deployment that the app does not use yet. */
+const REAL_POOL: Address = "0xDc5C1662095219E1ab4CBB29D71d859f0A9FBC4A";
+const OTHER_FACTORY_POOL: Address = "0xCe5Ce04ceecC4Cc0Ac25bc9892fFF1C6b285Bc51";
 let anvil: ChildProcess;
 
 async function rpc<T = unknown>(method: string, params: unknown[] = []): Promise<T> {
@@ -57,8 +68,13 @@ async function sendAs(from: Address, to: Address, data: Hex) {
   throw new Error("not mined");
 }
 
-const propose = (id: string, values: Values, ready: { nonce: bigint; safe: Ready["safe"] }) => {
-  const action = actionsFor(CHAIN).find((a) => a.id === id);
+const propose = (
+  id: string,
+  values: Values,
+  ready: { nonce: bigint; safe: Ready["safe"] },
+  held: Address[] = [],
+) => {
+  const action = actionsFor(CHAIN, held).find((a) => a.id === id);
   assert.ok(action, id);
   const tx = action.build(values, ready.safe);
   return {
@@ -214,6 +230,14 @@ test("the whole life of the Safe", async (t) => {
     const move = propose(`${factory.address}:owner`, { owner: pin.address }, await safeNow());
     await execute(await signAll(move));
     assert.equal(await read(CHAIN, factory.address, STATE_ABI, "owner"), pin.address);
+    // From here the Safe calls the factory itself. The way through the collector stopped working.
+    const at = await safeNow();
+    const values = { fee: "77", spacing: "3" };
+    const stale = propose(`${factory.address}:tier`, values, at);
+    assert.deepEqual(failures(await ready(stale)), ["This transaction would fail"]);
+    const held = await factoriesHeldBy(CHAIN, pin.address);
+    assert.deepEqual(held, [factory.address]);
+    await execute(await signAll(propose(`${factory.address}:tier`, values, at, held)));
     await rpc("evm_revert", [snapshot]);
   });
 
@@ -231,6 +255,56 @@ test("the whole life of the Safe", async (t) => {
       assert.equal(later.canSign, true);
     },
   );
+
+  await t.test("only pools of the collector's factory are accepted", async () => {
+    const at = await safeNow();
+    const set = (pool: Address) =>
+      propose(`${collector.address}:pool-fee`, { pool, fee0: "4", fee1: "4", custom: "yes" }, at);
+    assert.deepEqual(failures(await ready(set(REAL_POOL))), []);
+    for (const other of [OTHER_FACTORY_POOL, factory.address]) {
+      assert.ok(failures(await ready(set(other))).includes("Not a DEX223 pool"), other);
+    }
+  });
+
+  await t.test("the last listing price cannot be removed", async () => {
+    const [core, free] = CONTRACTS[CHAIN].filter((c) => c.kind === "listing");
+    const price = async (listing: Address, token: Address, amount: bigint) => {
+      const { nonce } = await safeNow();
+      const data = encodeFunctionData({
+        abi: ABIS.listing,
+        functionName: "setPaymentPrice",
+        args: [token, amount],
+      });
+      return {
+        tx: { chain: CHAIN, safe: pin.address, to: listing, value: 0n, data, operation: 0, nonce },
+        signatures: [],
+      } satisfies Proposal;
+    };
+    for (const listing of [core!, free!]) {
+      const owner = await read(CHAIN, listing.address, STATE_ABI, "owner");
+      await sendAs(
+        owner,
+        listing.address,
+        encodeFunctionData({
+          abi: ABIS.listing,
+          functionName: "transferOwnership",
+          args: [pin.address],
+        }),
+      );
+    }
+    const prices = await read(CHAIN, core!.address, STATE_ABI, "getPrices");
+    assert.ok(prices.length > 1);
+    for (const { token } of prices.slice(1)) {
+      const done = await execute(await signAll(await price(core!.address, token, 0n)));
+      assert.equal(await done.description!.change!.read(), done.description!.change!.after);
+    }
+    const last = await ready(await price(core!.address, prices[0]!.token, 0n));
+    assert.deepEqual(failures(last), ["Listing would become free for everyone"]);
+    assert.equal(last.canSign, false);
+    const first = await ready(await price(free!.address, zeroAddress, 5n));
+    assert.deepEqual(failures(first), []);
+    assert.ok(first.checks.some((c) => c.title === "Listing here is free today"));
+  });
 
   await t.test("a later number waits its turn", async () => {
     const { safe, nonce } = await safeNow();

@@ -327,7 +327,7 @@ export async function inspectSafe(
     check(
       isAddressEqual(origin.address, address),
       "Created without extra setup code",
-      "Its address follows from the original owners alone, so no module or owner can be hidden.",
+      "Its address follows from the original owners alone, so its setup could not hide anything.",
       "Not created the expected way",
       "Its address does not follow from the original owners. Its setup could hide a module or an owner.",
     ),
@@ -341,7 +341,7 @@ export async function inspectSafe(
     check(
       extrasOk,
       "No modules and no guard",
-      "Nothing can move funds without signatures, and nothing can block the owners.",
+      "The Safe lists no contract that can act for it or block its owners.",
       "A module or guard is installed",
       "Another contract can act for this Safe or block its owners.",
     ),
