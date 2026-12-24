@@ -267,7 +267,7 @@ test("a call inside the collector is unwrapped and judged on its own", () => {
     });
   const d = described(wrap(FACTORY_V1.address, 0n, inner));
   assert.equal(d.impact, "high");
-  assert.equal(d.confirm?.address, outsider.address);
+  assert.equal(d.confirm?.[0]?.address, outsider.address);
   assert.match(d.title, /Factory v1/);
   assert.match(refusal(wrap(FACTORY_V2.address, 0n, inner)), /Unknown contract inside/);
   assert.match(refusal(wrap(outsider.address, 0n, inner)), /Unknown contract inside/);
@@ -292,7 +292,7 @@ test("a factory can come back from the collector, and a wrong offer can be withd
   assert.match(back.title, /from the fee collector to this Safe/);
   assert.match(back.summary, /no longer collect/);
   assert.equal(back.impact, "high");
-  assert.equal(back.confirm?.address, safeAddress);
+  assert.equal(back.confirm?.[0]?.address, safeAddress);
   assert.match(described(viaCollector(outsider.address)).summary, /no longer collect/);
   assert.match(refusal(viaCollector(COLLECTOR.address)), /No change/);
 
@@ -317,7 +317,7 @@ test("ownership and money always need the address typed", () => {
   const send = make({ to: outsider.address, value: 5n, data: "0x" });
   for (const tx of [transfer, send]) {
     assert.equal(described(tx).impact, "high");
-    assert.equal(described(tx).confirm?.address, outsider.address);
+    assert.equal(described(tx).confirm?.[0]?.address, outsider.address);
   }
   assert.match(refusal(make({ to: zeroAddress, value: 5n, data: "0x" })), /Unusable recipient/);
 });

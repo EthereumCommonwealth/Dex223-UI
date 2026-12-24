@@ -302,7 +302,7 @@ function Panel({
   const { connection, disconnect } = useWallet();
   const [step, setStep] = useState<Step>({ at: "idle" });
   const [agreed, setAgreed] = useState(false);
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState<string[]>([]);
   const [sent, setSent] = useState<Hex | null>(() =>
     ready.used ? null : (find(hashes.safeTx)?.sent ?? null),
   );
@@ -327,8 +327,8 @@ function Panel({
   const signed = account !== undefined && signatures.some((s) => isAddressEqual(s.owner, account));
   const wrongChain = connection !== null && connection.chain !== tx.chain;
   const enough = signatures.length >= safe.threshold;
-  const confirm = description?.confirm;
-  const typedOk = !confirm || confirmsAddress(typed, confirm.address);
+  const confirm = description?.confirm ?? [];
+  const typedOk = confirm.every((c, i) => confirmsAddress(typed[i] ?? "", c.address));
 
   const verified = signatures.map((s) => s.signature);
   const link = () =>
@@ -481,23 +481,26 @@ function Panel({
   } else {
     body = (
       <>
-        {confirm && (
-          <label className="field">
-            <span>{confirm.label}</span>
+        {confirm.map((c, i) => (
+          <label className="field" key={c.label}>
+            <span>{c.label}</span>
             <input
-              value={typed}
+              value={typed[i] ?? ""}
               maxLength={60}
               className="mono"
               autoComplete="off"
               spellCheck={false}
-              onChange={(e) => setTyped(e.target.value)}
+              onChange={(e) => {
+                const { value } = e.target;
+                setTyped((old) => confirm.map((_, j) => (j === i ? value : (old[j] ?? ""))));
+              }}
             />
             <small>
               Ask the owner who proposed this for the address, by voice or video. Type its first 8
               and last 8 characters after 0x. Do not copy them from this page.
             </small>
           </label>
-        )}
+        ))}
         <label className="agree">
           <input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} />I
           read what changes and I agree with it.

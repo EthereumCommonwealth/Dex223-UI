@@ -226,13 +226,13 @@ export function Overview({ chain }: { chain: ChainId }) {
                   or an owner. If a proposal was ever signed in another app, check its{" "}
                   {String(safe.nonce)} past {safe.nonce === 1n ? "transaction" : "transactions"}{" "}
                   <a
-                    href={`${CHAINS[chain].explorer}/address/${safe.address}#internaltx`}
+                    href={`${CHAINS[chain].explorer}/address/${safe.address}`}
                     target="_blank"
                     rel="noreferrer noopener"
                   >
                     on Etherscan
                   </a>
-                  .
+                  : in each execTransaction, operation has to be 0.
                 </span>
               </p>
             )}

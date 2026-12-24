@@ -32,8 +32,8 @@ export interface Description {
   contract: string;
   signature: string;
   params: Param[];
-  /** High impact: the signer types both ends of this address. */
-  confirm?: { label: string; address: Address };
+  /** High impact: the signer types both ends of each of these addresses. */
+  confirm?: { label: string; address: Address }[];
   /** The value on chain that this transaction changes. */
   change?: { read: () => Promise<string>; after: string };
   /** Extra checks for this action. */
@@ -159,7 +159,18 @@ async function priceChecks(
   listing: Address,
   token: Address,
   price: bigint,
+  isNext: boolean,
 ): Promise<Check[]> {
+  // Two removals signed together could each look fine and still leave no price once both have run.
+  if (price === 0n && !isNext) {
+    return [
+      {
+        state: "fail",
+        title: "Sign this only when it is next",
+        detail: "Removing a price is safe only if it is checked right before it runs.",
+      },
+    ];
+  }
   const prices = await read(chain, listing, STATE_ABI, "getPrices");
   const others = prices.filter((p) => !isAddressEqual(p.token, token));
   if (price === 0n && prices.length > 0 && others.length === 0) {
@@ -184,6 +195,8 @@ async function priceChecks(
 }
 
 interface Context {
+  /** Whether the proposal is the next one the Safe can run. */
+  isNext: boolean;
   chain: ChainId;
   safe: SafeState;
 }
@@ -224,7 +237,7 @@ const transferOwnership = (
         : `The new address gets full control right away. The Safe cannot take it back.${collectorLoses}`,
     impact: "high",
     params: [{ name: "New owner", value: label(chain, next) }],
-    confirm: { label: "New owner", address: next },
+    confirm: [{ label: "New owner", address: next }],
     change: {
       read: async () =>
         label(
@@ -276,15 +289,16 @@ const signatureOf = (abi: readonly unknown[], data: Hex) => {
 
 /** `holder` is the contract the call comes from: the Safe, or the collector that owns the factory. */
 function describeFactory(
-  { chain, safe }: Context,
+  context: Context,
   contract: Known,
   data: Hex,
-  holder: Address = safe.address,
+  holder: Address = context.safe.address,
 ): Core {
+  const { chain } = context;
   const call = decodeStrict(ABIS.factory, data);
   if (!call) throw unknownFunction();
   if (call.functionName === "setOwner") {
-    return transferOwnership({ chain, safe }, contract, call.args[0], { twoStep: false, holder });
+    return transferOwnership(context, contract, call.args[0], { twoStep: false, holder });
   }
   const [fee, spacing] = call.args;
   return {
@@ -324,7 +338,7 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
         summary: "Every later fee collection, from every pool, is paid to this address.",
         impact: "high",
         params: [{ name: "New destination", value: label(chain, revenue) }],
-        confirm: { label: "New destination", address: revenue },
+        confirm: [{ label: "New destination", address: revenue }],
         change: {
           read: async () => label(chain, await read(chain, contract.address, STATE_ABI, "revenue")),
           after: label(chain, revenue),
@@ -485,7 +499,7 @@ function describeListing(context: Context, contract: Known, data: Hex): Core {
           },
           after: priceText(chain, token, price),
         },
-        check: () => priceChecks(chain, contract.address, token, price),
+        check: () => priceChecks(chain, contract.address, token, price, context.isNext),
       };
     }
     case "extractTokens": {
@@ -528,7 +542,10 @@ function describeOracle(context: Context, contract: Known, data: Hex): Core {
           { name: "Token B", value: label(chain, b) },
           { name: "Minimum liquidity", value: String(minimum) },
         ],
-        confirm: { label: "Token A", address: a },
+        confirm: [
+          { label: "Token A", address: a },
+          { label: "Token B", address: b },
+        ],
       };
     }
   }
@@ -554,7 +571,7 @@ function describeSend(chain: ChainId, safe: SafeState, to: Address, amount: stri
       { name: "Recipient", value: label(chain, to) },
       { name: "Amount", value: amount },
     ],
-    confirm: { label: "Recipient", address: to },
+    confirm: [{ label: "Recipient", address: to }],
     ...(known && {
       check: async () => [
         {
@@ -597,7 +614,7 @@ function describeSafe({ chain, safe }: Context, tx: SafeTx): Core {
         "Applies to every later transaction. Signing in this app stays off afterwards until the published owner list is updated.",
       impact: "high",
       params: [{ name: "Signatures needed", value: String(next) }],
-      confirm: { label: "This Safe's address", address: safe.address },
+      confirm: [{ label: "This Safe's address", address: safe.address }],
       change: {
         read: async () => String(await read(chain, safe.address, SAFE_ABI, "getThreshold")),
         after: String(next),
@@ -625,7 +642,7 @@ function describeSafe({ chain, safe }: Context, tx: SafeTx): Core {
       { name: "Remove", value: label(chain, oldOwner) },
       { name: "Add", value: label(chain, newOwner) },
     ],
-    confirm: { label: "New owner", address: newOwner },
+    confirm: [{ label: "New owner", address: newOwner }],
     check: async () =>
       isWalletCode(await getCode(chain, newOwner))
         ? []
@@ -664,6 +681,7 @@ export function explain(tx: SafeTx, safe: SafeState): Explained {
   const contract = isSafe ? "This Safe" : (known?.name ?? (isSend ? "Recipient" : "Unknown"));
   const signature = data === "0x" ? "None" : signatureOf(abi, data);
   const reasons: Blocked["reasons"] = [];
+  const context: Context = { chain, safe, isNext: tx.nonce === safe.nonce };
 
   if (tx.operation !== 0) {
     reasons.push({
@@ -679,14 +697,13 @@ export function explain(tx: SafeTx, safe: SafeState): Explained {
     } else if (value !== 0n) {
       throw new Refused("Unexpected ETH", "This call would send ETH that it does not need.");
     } else if (isSafe) {
-      core = describeSafe({ chain, safe }, tx);
+      core = describeSafe(context, tx);
     } else if (!known) {
       throw new Refused(
         "Unknown contract",
         `${getAddress(to)} is not on the DEX223 list. This app cannot say what it does.`,
       );
     } else {
-      const context = { chain, safe };
       const describers = {
         factory: (c: Context, k: Known, d: Hex) => describeFactory(c, k, d),
         collector: describeCollector,

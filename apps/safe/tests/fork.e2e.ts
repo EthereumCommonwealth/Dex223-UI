@@ -298,6 +298,9 @@ test("the whole life of the Safe", async (t) => {
       const done = await execute(await signAll(await price(core!.address, token, 0n)));
       assert.equal(await done.description!.change!.read(), done.description!.change!.after);
     }
+    const queued = await price(core!.address, prices[0]!.token, 0n);
+    queued.tx.nonce += 1n;
+    assert.deepEqual(failures(await ready(queued)), ["Sign this only when it is next"]);
     const last = await ready(await price(core!.address, prices[0]!.token, 0n));
     assert.deepEqual(failures(last), ["Listing would become free for everyone"]);
     assert.equal(last.canSign, false);
