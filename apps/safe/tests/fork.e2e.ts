@@ -1,0 +1,230 @@
+import assert from "node:assert/strict";
+import { type ChildProcess, spawn } from "node:child_process";
+import { after, before, test } from "node:test";
+
+import { type Address, encodeFunctionData, type Hex, parseAbi, toHex } from "viem";
+import { privateKeyToAccount } from "viem/accounts";
+
+import { CONTRACTS } from "../src/config/contracts";
+import { actionsFor, type Values } from "../src/lib/actions";
+import { STATE_ABI } from "../src/lib/describe";
+import { evaluate, pinnedSafe, type Ready } from "../src/lib/evaluate";
+import type { Proposal } from "../src/lib/link";
+import { getReceipt, read } from "../src/lib/rpc";
+import {
+  dryRunExecution,
+  encodeExecution,
+  EXECUTION_SUCCESS,
+  hashTx,
+  prepareCreation,
+  SAFE_1_4_1,
+} from "../src/lib/safe";
+import { NODES, PINS, testKey, THRESHOLD } from "./network.fork";
+
+const CHAIN = 11155111;
+const pin = PINS[CHAIN]!;
+const accounts = [1, 2, 3, 4].map((n) => privateKeyToAccount(testKey(n)));
+const collector = CONTRACTS[CHAIN].find((c) => c.kind === "collector")!;
+const factory = CONTRACTS[CHAIN].find((c) => c.kind === "factory")!;
+const sender = accounts[0]!.address;
+let anvil: ChildProcess;
+
+async function rpc<T = unknown>(method: string, params: unknown[] = []): Promise<T> {
+  const response = await fetch(NODES[CHAIN][0]!, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
+  const body = await response.json();
+  if (body.error) throw new Error(body.error.message);
+  return body.result;
+}
+
+/** Sends as any address: anvil needs no key for an impersonated account. */
+async function sendAs(from: Address, to: Address, data: Hex) {
+  await rpc("anvil_impersonateAccount", [from]);
+  await rpc("anvil_setBalance", [from, toHex(10n ** 20n)]);
+  const hash = await rpc<Hex>("eth_sendTransaction", [{ from, to, data, gas: "0x4c4b40" }]);
+  for (let i = 0; i < 100; i++) {
+    const receipt = await getReceipt(CHAIN, hash);
+    if (receipt) {
+      assert.equal(BigInt(receipt.status), 1n, "the setup transaction failed");
+      return receipt;
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+  throw new Error("not mined");
+}
+
+const propose = (id: string, values: Values, ready: { nonce: bigint; safe: Ready["safe"] }) => {
+  const action = actionsFor(CHAIN).find((a) => a.id === id);
+  assert.ok(action, id);
+  const tx = action.build(values, ready.safe);
+  return {
+    tx: { chain: CHAIN, safe: pin.address, ...tx, operation: 0 as const, nonce: ready.nonce },
+    signatures: [] as Hex[],
+  } satisfies Proposal;
+};
+
+const signAll = async (proposal: Proposal, who = [0, 1, 2]) => ({
+  ...proposal,
+  signatures: await Promise.all(
+    who.map((n) => accounts[n]!.sign({ hash: hashTx(proposal.tx).safeTx })),
+  ),
+});
+
+const ready = async (proposal: Proposal) => {
+  const result = await evaluate(proposal);
+  if (result.kind !== "ready") assert.fail(result.kind);
+  return result;
+};
+const failures = (r: Ready) => r.checks.filter((c) => c.state === "fail").map((c) => c.title);
+
+async function execute(proposal: Proposal) {
+  const r = await ready(proposal);
+  assert.deepEqual(failures(r), []);
+  assert.equal(r.canExecute, true);
+  const data = encodeExecution(proposal.tx, r.signatures, r.safe.threshold);
+  await dryRunExecution(proposal.tx, sender, data);
+  const receipt = await sendAs(sender, pin.address, data);
+  assert.ok(
+    receipt.logs.some((l) => l.topics[0] === EXECUTION_SUCCESS && l.topics[1] === r.hashes.safeTx),
+    "the Safe did not report success",
+  );
+  return r;
+}
+
+const safeNow = async () => {
+  const safe = await pinnedSafe(CHAIN);
+  assert.ok(safe);
+  return { safe, nonce: safe.nonce };
+};
+
+before(async () => {
+  const port = new URL(NODES[CHAIN][0]!).port;
+  anvil = spawn(
+    "anvil",
+    ["--fork-url", "https://ethereum-sepolia-rpc.publicnode.com", "--port", port, "--silent"],
+    { stdio: "inherit" },
+  );
+  for (let i = 0; ; i++) {
+    const up = await rpc("eth_chainId").catch(() => null);
+    if (up) break;
+    if (i > 40) throw new Error("anvil did not start");
+    await new Promise((r) => setTimeout(r, 250));
+  }
+});
+after(() => anvil.kill());
+
+test("the whole life of the Safe", async (t) => {
+  await t.test("it is created at the predicted address and passes every check", async () => {
+    const owners = pin.owners.map((o) => o.address);
+    const plan = await prepareCreation(CHAIN, owners, THRESHOLD);
+    assert.equal(plan.exists, false);
+    assert.equal(plan.address, pin.address);
+    await sendAs(sender, SAFE_1_4_1.proxyFactory, plan.data);
+    const { safe } = await safeNow();
+    assert.deepEqual(
+      safe.checks.filter((c) => c.state !== "pass"),
+      [],
+    );
+    assert.deepEqual(safe.owners, owners);
+    assert.equal((await prepareCreation(CHAIN, owners, THRESHOLD)).exists, true);
+  });
+
+  await t.test("an empty test proposal needs exactly three owners", async () => {
+    const empty = propose("safe:empty", {}, await safeNow());
+    const two = await ready(await signAll(empty, [0, 1]));
+    assert.equal(two.canSign, true);
+    assert.equal(two.canExecute, false);
+    await execute(await signAll(empty, [3, 1, 2]));
+    const again = await ready(await signAll(empty));
+    assert.equal(again.used, true);
+    assert.equal(again.canSign, false);
+    assert.equal(again.canExecute, false);
+  });
+
+  await t.test("it takes over the fee collector and uses it", async () => {
+    const accept = propose(`${collector.address}:accept`, {}, await safeNow());
+    // Before the owner offers it, the test run has to fail and keep signing off.
+    assert.deepEqual(failures(await ready(accept)), ["This transaction would fail"]);
+    const owner = await read(CHAIN, collector.address, STATE_ABI, "owner");
+    await sendAs(
+      owner,
+      collector.address,
+      encodeFunctionData({
+        abi: parseAbi(["function transferOwnership(address)"]),
+        functionName: "transferOwnership",
+        args: [pin.address],
+      }),
+    );
+    const first = await execute(await signAll(accept));
+    assert.equal(await first.description!.change!.read(), first.description!.change!.after);
+
+    const fee = propose(
+      `${collector.address}:default-fee`,
+      { fee0: "5", fee1: "0" },
+      await safeNow(),
+    );
+    const done = await execute(await signAll(fee));
+    assert.equal(await done.description!.change!.read(), done.description!.change!.after);
+
+    // The factory belongs to the collector, so this goes through its execute function.
+    const tier = propose(`${factory.address}:tier`, { fee: "123", spacing: "7" }, await safeNow());
+    const enabled = await execute(await signAll(tier));
+    assert.match(await enabled.description!.change!.read(), /tick spacing 7/);
+  });
+
+  await t.test("a later number waits its turn", async () => {
+    const { safe, nonce } = await safeNow();
+    const later = await signAll(propose("safe:empty", {}, { safe, nonce: nonce + 1n }));
+    const r = await ready(later);
+    assert.equal(r.canSign, true);
+    assert.equal(r.canExecute, false);
+  });
+
+  await t.test("replacing any owner builds a valid transaction", async () => {
+    const { safe, nonce } = await safeNow();
+    for (const old of safe.owners) {
+      const next = privateKeyToAccount(testKey(9)).address;
+      const swap = propose("safe:swap-owner", { old, new: next }, { safe, nonce });
+      assert.deepEqual(failures(await ready(swap)), []);
+    }
+  });
+
+  await t.test("a new module, guard, owner or threshold turns signing off", async () => {
+    const abi = parseAbi([
+      "function enableModule(address module)",
+      "function changeThreshold(uint256 threshold)",
+      "function addOwnerWithThreshold(address owner, uint256 threshold)",
+      "function setFallbackHandler(address handler)",
+    ]);
+    const stranger = privateKeyToAccount(testKey(9)).address;
+    const empty = propose("safe:empty", {}, await safeNow());
+    const changes: [Hex, RegExp][] = [
+      [
+        encodeFunctionData({ abi, functionName: "enableModule", args: [factory.address] }),
+        /module or guard/,
+      ],
+      [encodeFunctionData({ abi, functionName: "changeThreshold", args: [1n] }), /Owners do not/],
+      [
+        encodeFunctionData({ abi, functionName: "addOwnerWithThreshold", args: [stranger, 3n] }),
+        /Owners do not/,
+      ],
+      [
+        encodeFunctionData({ abi, functionName: "setFallbackHandler", args: [stranger] }),
+        /fallback handler/,
+      ],
+    ];
+    for (const [data, expected] of changes) {
+      const snapshot = await rpc("evm_snapshot");
+      await sendAs(pin.address, pin.address, data);
+      const r = await ready(await signAll(empty));
+      assert.match(failures(r).join(), expected);
+      assert.equal(r.canSign, false);
+      assert.equal(r.canExecute, false);
+      await rpc("evm_revert", [snapshot]);
+    }
+    assert.deepEqual(failures(await ready(empty)), []);
+  });
+});

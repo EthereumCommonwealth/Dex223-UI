@@ -1,0 +1,28 @@
+{
+  "name": "safe",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --serve",
+    "test": "node test.mjs",
+    "check-types": "tsc --noEmit -p .",
+    "lint": "eslint -c .eslintrc.json --ext .ts,.tsx,.mjs . --fix"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "viem": "^2.21.26"
+  },
+  "devDependencies": {
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "esbuild": "^0.25.3",
+    "eslint": "^8",
+    "eslint-config-next": "14.0.3",
+    "eslint-plugin-prettier": "^5.0.1",
+    "eslint-plugin-simple-import-sort": "^10.0.0",
+    "typescript": "^5.4.3"
+  }
+}
