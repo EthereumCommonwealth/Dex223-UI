@@ -1,4 +1,4 @@
-# Typecheck and lint both apps on every PR, so errors show on the PR before Vercel's build fails on them.
+# Typecheck and lint every app on every PR, so errors show on the PR before Vercel's build fails on them.
 # Lint runs without --fix: it reports errors (Prettier, import order, Next rules) instead of changing files.
 # To fix lint errors locally: cd apps/<app> && yarn lint
 name: Checks
@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: [web, blog]
+        app: [web, blog, safe]
     steps:
       - uses: actions/checkout@v4
 
@@ -189,3 +189,13 @@ jobs:
         if: matrix.app == 'web'
         working-directory: apps/web
         run: node tests/accountHistory.test.cjs
+
+      - name: Protocol Safe tests
+        if: matrix.app == 'safe'
+        working-directory: apps/safe
+        run: node test.mjs
+
+      - name: Protocol Safe build
+        if: matrix.app == 'safe'
+        working-directory: apps/safe
+        run: node build.mjs
