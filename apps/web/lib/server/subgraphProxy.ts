@@ -24,7 +24,12 @@ const GATEWAY_FAILURE =
 
 // Mistakes in the query that the gateway reports as "bad indexers", because every indexer refuses
 // them. The backup would refuse them too.
-const QUERY_MISTAKE = /argument must be|has no field|no value provided|invalid value provided/i;
+const QUERY_MISTAKE =
+  /argument must be|has no field|no value provided|invalid value provided|missing block|expected value at line/i;
+
+// Queries the page answers from the chain itself when they fail, which beats a delayed copy:
+// PoolsState holds the prices swaps and positions are built on (hooks/useFetchPoolsData.ts).
+const READ_FROM_CHAIN_INSTEAD = new Set(["PoolsState"]);
 
 /** Why the gateway could not serve the query, or null when it did its job. */
 function gatewayFailure(status: number, body: GraphBody | null): string | null {
@@ -68,7 +73,8 @@ export async function proxySubgraph(
     : undefined;
   if (!upstream) return jsonResponse({ error: "unknown subgraph" }, 404);
 
-  if (!limiter.take(clientIp(request.headers))) {
+  const ip = clientIp(request.headers);
+  if (!limiter.take(ip)) {
     return jsonResponse({ error: "too many requests" }, 429);
   }
 
@@ -91,7 +97,11 @@ export async function proxySubgraph(
 
   if (!apiKey) return jsonResponse({ error: "subgraph proxy not configured" }, 503);
 
-  const backup = BACKUP_SUBGRAPHS[target as GatewaySubgraph];
+  const operation = (parsed as { operationName?: unknown }).operationName;
+  const backup =
+    typeof operation === "string" && READ_FROM_CHAIN_INSTEAD.has(operation)
+      ? undefined
+      : BACKUP_SUBGRAPHS[target as GatewaySubgraph];
   let failure: string | null;
   let response: Response;
   try {
@@ -123,7 +133,7 @@ export async function proxySubgraph(
   }
 
   if (!failure || !backup) return response;
-  const fromBackup = await askBackup(backup, body, fetchImpl);
+  const fromBackup = await askBackup(backup, body, ip, fetchImpl);
   // Upstream text, so no key and no line breaks that could pass for another log line.
   const reason = failure
     .split(apiKey)
