@@ -1,4 +1,4 @@
-import { isAddressEqual } from "viem";
+import { formatEther, isAddressEqual } from "viem";
 
 import { type ChainId, PINS } from "../config/network";
 import { type Blocked, type Description, explain } from "./describe";
@@ -121,13 +121,19 @@ export async function evaluate(proposal: Proposal): Promise<Evaluation> {
       : Promise.resolve(null),
     used
       ? Promise.resolve(null)
-      : call(tx.chain, { from: safe.address, to: tx.to, value: tx.value, data: tx.data }).then(
-          () => ({ ok: true, reason: "" }),
-          (e: unknown) => {
-            if (e instanceof RevertError) return { ok: false, reason: e.reason };
-            throw e;
-          },
-        ),
+      : tx.value > safe.balance
+        ? Promise.resolve({
+            ok: false,
+            reason: `The Safe holds ${formatEther(safe.balance)} ETH and this sends ${formatEther(tx.value)} ETH.`,
+          })
+        : call(tx.chain, { from: safe.address, to: tx.to, value: tx.value, data: tx.data }).then(
+            () => ({ ok: true, reason: "" }),
+            (e: unknown) => {
+              if (e instanceof RevertError)
+                return { ok: false, reason: `The contract answered: ${e.reason}.` };
+              throw e;
+            },
+          ),
   ]);
 
   checks.push(
@@ -138,15 +144,13 @@ export async function evaluate(proposal: Proposal): Promise<Evaluation> {
   if (simulation?.ok)
     checks.push(pass("Test run succeeds", "Run from the Safe without sending it."));
   if (simulation && !simulation.ok && isNext) {
-    checks.push(
-      fail("This transaction would fail", `The contract answered: ${simulation.reason}.`),
-    );
+    checks.push(fail("This transaction would fail", simulation.reason));
   }
   if (simulation && !simulation.ok && !isNext) {
     checks.push(
       warn(
         "Test run fails today",
-        `The contract answered: ${simulation.reason}. That is normal only if an earlier proposal has to run first.`,
+        `${simulation.reason} That is normal only if an earlier proposal has to run first.`,
       ),
     );
   }

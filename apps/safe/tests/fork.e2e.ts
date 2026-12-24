@@ -175,6 +175,41 @@ test("the whole life of the Safe", async (t) => {
     assert.match(await enabled.description!.change!.read(), /tick spacing 7/);
   });
 
+  await t.test("a wrong ownership offer can be withdrawn", async () => {
+    const stranger = privateKeyToAccount(testKey(9)).address;
+    const offer = (owner: Address, at: Awaited<ReturnType<typeof safeNow>>) =>
+      propose(`${collector.address}:transfer`, { owner }, at);
+    await execute(await signAll(offer(stranger, await safeNow())));
+    assert.equal(await read(CHAIN, collector.address, STATE_ABI, "pendingOwner"), stranger);
+    const withdrawn = await execute(await signAll(offer(pin.address, await safeNow())));
+    assert.match(withdrawn.description!.title, /Withdraw/);
+    assert.equal(await read(CHAIN, collector.address, STATE_ABI, "pendingOwner"), pin.address);
+    assert.equal(await read(CHAIN, collector.address, STATE_ABI, "owner"), pin.address);
+  });
+
+  await t.test("the factory can be moved from the collector to the Safe", async () => {
+    const snapshot = await rpc("evm_snapshot");
+    const move = propose(`${factory.address}:owner`, { owner: pin.address }, await safeNow());
+    await execute(await signAll(move));
+    assert.equal(await read(CHAIN, factory.address, STATE_ABI, "owner"), pin.address);
+    await rpc("evm_revert", [snapshot]);
+  });
+
+  await t.test(
+    "sending more ETH than the Safe holds is explained, not a node failure",
+    async () => {
+      const { safe, nonce } = await safeNow();
+      const values = { asset: "ETH", amount: "2", to: sender };
+      const next = await ready(propose("safe:send", values, { safe, nonce }));
+      assert.deepEqual(failures(next), ["This transaction would fail"]);
+      assert.equal(next.canSign, false);
+      // An earlier number may bring the money in, so a later one is only warned about.
+      const later = await ready(propose("safe:send", values, { safe, nonce: nonce + 1n }));
+      assert.deepEqual(failures(later), []);
+      assert.equal(later.canSign, true);
+    },
+  );
+
   await t.test("a later number waits its turn", async () => {
     const { safe, nonce } = await safeNow();
     const later = await signAll(propose("safe:empty", {}, { safe, nonce: nonce + 1n }));

@@ -7,7 +7,7 @@ import { evaluate, type Ready } from "../lib/evaluate";
 import { type Proposal, proposalHash } from "../lib/link";
 import { getReceipt } from "../lib/rpc";
 import { dryRunExecution, encodeExecution, EXECUTION_SUCCESS, hashTx } from "../lib/safe";
-import { find, loadAll, save } from "../lib/store";
+import { find, forgetSent, loadAll, save } from "../lib/store";
 import { sendTx, signTx, switchChain, WalletError } from "../lib/wallet";
 import { WalletList } from "./Connect";
 import { Icon } from "./icons";
@@ -227,6 +227,11 @@ function Sent({
         ]}
       />
       {link}
+      {!result.ok && (
+        <Button look="secondary" onClick={onAgain}>
+          Check the proposal again
+        </Button>
+      )}
     </Card>
   );
 }
@@ -259,6 +264,7 @@ function Panel({
         hash={sent}
         onExecuted={onExecuted}
         onAgain={() => {
+          forgetSent(hashes.safeTx);
           setSent(null);
           reload();
         }}

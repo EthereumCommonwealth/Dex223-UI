@@ -275,6 +275,36 @@ test("a call inside the collector is unwrapped and judged on its own", () => {
   assert.match(refusal(wrap(FACTORY_V1.address, 0n, `${inner}00`)), /Unknown function/);
 });
 
+test("a factory can come back from the collector, and a wrong offer can be withdrawn", () => {
+  const viaCollector = (next: Address) =>
+    make({
+      data: encodeFunctionData({
+        abi: ABIS.collector,
+        functionName: "execute",
+        args: [
+          FACTORY_V1.address,
+          0n,
+          encodeFunctionData({ abi: ABIS.factory, functionName: "setOwner", args: [next] }),
+        ],
+      }),
+    });
+  const back = described(viaCollector(safeAddress));
+  assert.match(back.title, /from the fee collector to this Safe/);
+  assert.match(back.summary, /no longer collect/);
+  assert.equal(back.impact, "high");
+  assert.equal(back.confirm?.address, safeAddress);
+  assert.match(described(viaCollector(outsider.address)).summary, /no longer collect/);
+  assert.match(refusal(viaCollector(COLLECTOR.address)), /No change/);
+
+  const direct = (contract: { address: Address }, abi: typeof ABIS.listing | typeof ABIS.oracle) =>
+    make({
+      to: contract.address,
+      data: encodeFunctionData({ abi, functionName: "transferOwnership", args: [safeAddress] }),
+    });
+  assert.match(described(direct(COLLECTOR, ABIS.oracle)).title, /Withdraw the ownership offer/);
+  assert.match(refusal(direct(LISTING, ABIS.listing)), /No change/);
+});
+
 test("ownership and money always need the address typed", () => {
   const transfer = make({
     to: FACTORY_V2.address,

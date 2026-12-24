@@ -6,7 +6,7 @@ import { type Address, encodeFunctionResult, type Hex, pad } from "viem";
 import { NODES } from "../src/config/network";
 import { agree, getReceipt, NodesError, RevertError } from "../src/lib/rpc";
 import { inspectSafe, SAFE_ABI, SINGLETON } from "../src/lib/safe";
-import { DOWN, fakeNodes, REVERT, skipWaits, word } from "./mock";
+import { DOWN, fakeNodes, NodeSays, REVERT, skipWaits, word } from "./mock";
 
 skipWaits();
 
@@ -38,6 +38,22 @@ test("nodes: a refusal by the contract is an answer, and has to be unanimous", a
   await assert.rejects(ask, (e) => e instanceof RevertError);
   fakeNodes(urls, (_, __, node) => (node === 1 ? "0x01" : REVERT));
   await assert.rejects(ask, reason("disagree"));
+});
+
+test("nodes: a call that fails without the word revert is an answer, node trouble is not", async () => {
+  for (const text of [
+    "insufficient funds for gas * price + value: address 0x11 have 0 want 1",
+    "insufficient balance for transfer",
+    "out of gas",
+    "invalid opcode: INVALID",
+  ]) {
+    fakeNodes(urls, () => new NodeSays(-32000, text));
+    await assert.rejects(ask, (e) => e instanceof RevertError, text);
+  }
+  for (const text of ["rate limit exceeded", "header not found", "internal error"]) {
+    fakeNodes(urls, () => new NodeSays(-32000, text));
+    await assert.rejects(ask, reason("unreachable"), text);
+  }
 });
 
 test("nodes: a node one block behind is asked again", async () => {

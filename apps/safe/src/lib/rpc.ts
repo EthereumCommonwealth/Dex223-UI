@@ -35,6 +35,12 @@ export class RevertError extends Error {
 
 type Answer = { kind: "value"; value: unknown } | { kind: "revert"; data: Hex | null };
 
+/**
+ * Ways a node says that the call itself failed. Only an answer about this call counts here: anything
+ * else is node trouble. Nodes report a short balance or used-up gas without the word "revert".
+ */
+const CALL_FAILED = /revert|insufficient (funds|balance)|out of gas|invalid opcode/i;
+
 const isHex = (v: unknown): v is Hex => typeof v === "string" && /^0x[0-9a-fA-F]*$/.test(v);
 
 async function ask(url: string, method: string, params: unknown[]): Promise<Answer> {
@@ -53,7 +59,7 @@ async function ask(url: string, method: string, params: unknown[]): Promise<Answ
   };
   if (body.error) {
     const { code, message = "", data } = body.error;
-    if (method === "eth_call" && (code === 3 || /revert/i.test(message))) {
+    if (method === "eth_call" && (code === 3 || CALL_FAILED.test(message))) {
       return { kind: "revert", data: isHex(data) ? data : null };
     }
     throw new Error(`Node error ${code ?? ""}`);

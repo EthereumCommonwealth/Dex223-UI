@@ -138,21 +138,34 @@ const transferOwnership = (
   { chain, safe }: Context,
   contract: Known,
   next: Address,
-  twoStep: boolean,
+  { twoStep, holder = safe.address }: { twoStep: boolean; holder?: Address },
 ): Core => {
+  const toSafe = isAddressEqual(next, safe.address);
+  const viaCollector = !isAddressEqual(holder, safe.address);
   if (isAddressEqual(next, zeroAddress) || isAddressEqual(next, contract.address)) {
     throw new Refused("Unusable new owner", "Nobody could control the contract afterwards.");
   }
-  if (isAddressEqual(next, safe.address)) {
-    throw new Refused("No change", "The new owner is this Safe.");
+  if (!twoStep && isAddressEqual(next, holder)) {
+    throw new Refused("No change", "The new owner already owns this contract.");
   }
+  const collectorLoses = viaCollector
+    ? " The fee collector can then no longer collect or change protocol fees on its pools."
+    : "";
   return {
     title: twoStep
-      ? `Offer ownership of ${contract.name} to a new address`
-      : `Transfer ${contract.name} to a new owner`,
+      ? toSafe
+        ? `Withdraw the ownership offer for ${contract.name}`
+        : `Offer ownership of ${contract.name} to a new address`
+      : toSafe
+        ? `Move ${contract.name} from the fee collector to this Safe`
+        : `Transfer ${contract.name} to a new owner`,
     summary: twoStep
-      ? "The new address gets control once it accepts. Until then this Safe stays the owner."
-      : "The new address gets full control right away. The Safe cannot take it back.",
+      ? toSafe
+        ? "Replaces an open offer with this Safe, so the address offered before can no longer accept. This Safe stays the owner."
+        : "The new address gets control once it accepts. Until then this Safe stays the owner."
+      : toSafe
+        ? `This Safe then controls the factory directly.${collectorLoses}`
+        : `The new address gets full control right away. The Safe cannot take it back.${collectorLoses}`,
     impact: "high",
     params: [{ name: "New owner", value: label(chain, next) }],
     confirm: { label: "New owner ends with", address: next },
@@ -205,11 +218,17 @@ const signatureOf = (abi: readonly unknown[], data: Hex) => {
   return item ? toFunctionSignature(item) : `Unknown (${data.slice(0, 10)})`;
 };
 
-function describeFactory({ chain, safe }: Context, contract: Known, data: Hex): Core {
+/** `holder` is the contract the call comes from: the Safe, or the collector that owns the factory. */
+function describeFactory(
+  { chain, safe }: Context,
+  contract: Known,
+  data: Hex,
+  holder: Address = safe.address,
+): Core {
   const call = decodeStrict(ABIS.factory, data);
   if (!call) throw unknownFunction();
   if (call.functionName === "setOwner") {
-    return transferOwnership({ chain, safe }, contract, call.args[0], false);
+    return transferOwnership({ chain, safe }, contract, call.args[0], { twoStep: false, holder });
   }
   const [fee, spacing] = call.args;
   return {
@@ -238,7 +257,7 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
     case "acceptOwnership":
       return acceptOwnership(context, contract);
     case "transferOwnership":
-      return transferOwnership(context, contract, call.args[0], true);
+      return transferOwnership(context, contract, call.args[0], { twoStep: true });
     case "setRevenue": {
       const [revenue] = call.args;
       if (isAddressEqual(revenue, safe.address)) {
@@ -336,7 +355,7 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
       if (value !== 0n) {
         throw new Refused("Unexpected ETH", "The inner call would send ETH with it.");
       }
-      const core = describeFactory(context, factory, inner);
+      const core = describeFactory(context, factory, inner, contract.address);
       return {
         ...core,
         params: [
@@ -356,7 +375,7 @@ function describeListing(context: Context, contract: Known, data: Hex): Core {
   if (!call) throw unknownFunction();
   switch (call.functionName) {
     case "transferOwnership":
-      return transferOwnership(context, contract, call.args[0], false);
+      return transferOwnership(context, contract, call.args[0], { twoStep: false });
     case "updateMe": {
       const [url] = call.args;
       if (!isSafeUrl(url)) {
@@ -427,7 +446,7 @@ function describeOracle(context: Context, contract: Known, data: Hex): Core {
     case "acceptOwnership":
       return acceptOwnership(context, contract);
     case "transferOwnership":
-      return transferOwnership(context, contract, call.args[0], true);
+      return transferOwnership(context, contract, call.args[0], { twoStep: true });
     case "setMinLiquidity": {
       const [a, b, minimum] = call.args;
       return {
@@ -585,7 +604,7 @@ export function explain(tx: SafeTx, safe: SafeState): Explained {
     } else {
       const context = { chain, safe };
       const describers = {
-        factory: describeFactory,
+        factory: (c: Context, k: Known, d: Hex) => describeFactory(c, k, d),
         collector: describeCollector,
         listing: describeListing,
         oracle: describeOracle,

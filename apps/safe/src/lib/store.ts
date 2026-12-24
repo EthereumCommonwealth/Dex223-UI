@@ -65,4 +65,8 @@ export function save(proposal: Proposal, sent?: Hex): Saved {
   return next;
 }
 
+/** Drops the sent transaction, so a canceled, replaced or failed one can be sent again. */
+export const forgetSent = (id: Hex) =>
+  write(loadAll().map((s) => (s.id === id ? { id: s.id, proposal: s.proposal } : s)));
+
 export const remove = (id: Hex) => write(loadAll().filter((s) => s.id !== id));
