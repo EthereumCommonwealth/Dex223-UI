@@ -249,11 +249,17 @@ const wordToAddress = (word: Hex) => getAddress(slice(pad(word, { size: 32 }), 1
 const sameSet = (a: readonly Address[], b: readonly Address[]) =>
   a.length === b.length && a.every((x) => b.some((y) => isAddressEqual(x, y)));
 
-/** Reads the Safe from the chain and compares every part that could give someone else control. */
+/**
+ * Reads the Safe from the chain and compares every part that could give someone else control.
+ *
+ * The owner and module lists are not enough: contract code run during setup can enable a module or
+ * an owner that those lists leave out. The address is derived from the setup call, so a Safe at the
+ * address this app calculates cannot have run any.
+ */
 export async function inspectSafe(
   chain: ChainId,
   address: Address,
-  expected: Pick<Pin, "threshold"> & { owners: readonly { address: Address }[] },
+  expected: Pick<Pin, "threshold" | "created"> & { owners: readonly { address: Address }[] },
 ): Promise<SafeState> {
   const [proxyCode, singletonWord, handlerWord, guardWord] = await Promise.all([
     getCode(chain, address),
@@ -283,7 +289,7 @@ export async function inspectSafe(
     };
   }
   const handler = wordToAddress(handlerWord);
-  const [singletonCode, handlerCode, owners, threshold, nonce, modules, balance] =
+  const [singletonCode, handlerCode, owners, threshold, nonce, modules, balance, origin] =
     await Promise.all([
       getCode(chain, singleton),
       getCode(chain, SAFE_1_4_1.fallbackHandler),
@@ -292,6 +298,7 @@ export async function inspectSafe(
       read(chain, address, SAFE_ABI, "nonce"),
       read(chain, address, SAFE_ABI, "getModulesPaginated", [SENTINEL, 10n]),
       getBalance(chain, address),
+      prepareCreation(chain, expected.created.owners, expected.created.threshold),
     ]);
   const codeOk =
     keccak256(singletonCode) === singletonHash &&
@@ -318,11 +325,18 @@ export async function inspectSafe(
       "The code behind this Safe is not the published Safe 1.4.1 release.",
     ),
     check(
+      isAddressEqual(origin.address, address),
+      "Created without extra setup code",
+      "Its address follows from the original owners alone, so no module or owner can be hidden.",
+      "Not created the expected way",
+      "Its address does not follow from the original owners. Its setup could hide a module or an owner.",
+    ),
+    check(
       ownersOk && thresholdOk,
       `${owners.length} expected owners, ${threshold} signatures`,
-      "Owners on chain match the list published with this app.",
+      "Owners on chain are exactly the expected ones.",
       "Owners do not match",
-      "Owners or signatures needed on chain differ from the list published with this app.",
+      "Owners or signatures needed on chain differ from the expected ones.",
     ),
     check(
       extrasOk,
@@ -353,6 +367,14 @@ export async function inspectSafe(
 /** True for a plain wallet, including one that uses EIP-7702 delegation: its key still signs. */
 export const isWalletCode = (code: Hex) => code === "0x" || /^0xef0100[0-9a-f]{40}$/i.test(code);
 
+/** A security stop, not a glitch: the official contracts are not what they should be. */
+export class ReleaseError extends Error {
+  constructor() {
+    super("The Safe contracts on this network are not the published release.");
+    this.name = "ReleaseError";
+  }
+}
+
 export interface Creation {
   address: Address;
   data: Hex;
@@ -377,7 +399,7 @@ export async function prepareCreation(
     keccak256(handlerCode) !== SAFE_1_4_1.fallbackHandlerCode ||
     keccak256(creationCode) !== SAFE_1_4_1.proxyCreationCode
   ) {
-    throw new Error("The Safe contracts on this network are not the published release.");
+    throw new ReleaseError();
   }
   const initializer = encodeFunctionData({
     abi: SAFE_ABI,

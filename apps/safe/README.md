@@ -16,6 +16,9 @@ the host.
   be identical. A missing or different answer turns signing off.
 - **Only the published Safe counts.** Its code, owners, threshold, modules, guard and handler are
   compared with `PINS` in `src/config/network.ts` before each signature.
+- **Nothing can be hidden in the Safe's setup.** Its address has to follow from the original owners
+  (`created` in `PINS`). A Safe whose setup ran other code, which could enable a module that the
+  Safe's own lists leave out, has a different address and is refused.
 - **Signatures are checked** by recovering the signer, including the user's own.
 - **The browser is locked down** by the policy in `vercel.json`: own scripts only, and connections
   only to the listed nodes.
@@ -26,11 +29,13 @@ shows the hashes to compare on a hardware wallet, and why every owner should do 
 ## First use
 
 1. Open **Create the Safe**, enter the four owner addresses, and create it.
-2. Add the text it shows to `PINS` by pull request. Every owner checks their own address there.
+2. Add the text it shows to `PINS` by pull request. Before it is merged, every owner enters the four
+   addresses on the **Create the Safe** page and checks that it shows the same Safe address.
 3. Every owner signs a **Test signing** proposal, and one is executed.
 4. Only then hand contracts over (`scripts/handover-factory-to-safe.ts` in the contracts repository).
 
-After replacing an owner or changing the threshold, signing stays off until `PINS` is updated.
+After replacing an owner or changing the threshold, signing stays off until `owners` and
+`threshold` in `PINS` are updated. `created` never changes.
 
 ## Commands
 

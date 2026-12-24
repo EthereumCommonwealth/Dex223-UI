@@ -12,15 +12,18 @@ export const testKey = (n: number): Hex => keccak256(toHex(`dex223 safe test key
 export const OWNER_NAMES = ["Randall", "Dexaran", "Dario", "Tio"] as const;
 export const THRESHOLD = 3;
 
+const owners = OWNER_NAMES.map((name, i) => ({
+  name,
+  address: privateKeyToAccount(testKey(i + 1)).address,
+}));
+
 export const PINS: Record<ChainId, Pin | null> = {
   1: null,
   11155111: {
     address: "0xbC500B7741348B324e7F6fB3d78D7826392D3511",
     threshold: THRESHOLD,
-    owners: OWNER_NAMES.map((name, i) => ({
-      name,
-      address: privateKeyToAccount(testKey(i + 1)).address,
-    })),
+    owners,
+    created: { owners: owners.map((o) => o.address), threshold: THRESHOLD },
   },
 };
 

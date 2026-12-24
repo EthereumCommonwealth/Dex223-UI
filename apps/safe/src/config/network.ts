@@ -7,6 +7,11 @@ export interface Pin {
   address: Address;
   threshold: number;
   owners: { name: string; address: Address }[];
+  /**
+   * Owners, in order, and threshold the Safe was created with. Never edit these, also not after an
+   * owner changes: they decide the address, which proves that nothing was hidden in its setup.
+   */
+  created: { owners: readonly Address[]; threshold: number };
 }
 
 /**

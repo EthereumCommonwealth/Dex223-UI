@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
 import { after, before, test } from "node:test";
 
-import { type Address, encodeFunctionData, type Hex, parseAbi, toHex } from "viem";
+import { type Address, encodeFunctionData, getAddress, type Hex, parseAbi, toHex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 
 import { CONTRACTS } from "../src/config/contracts";
 import { actionsFor, type Values } from "../src/lib/actions";
 import { STATE_ABI } from "../src/lib/describe";
-import { evaluate, pinnedSafe, type Ready } from "../src/lib/evaluate";
+import { evaluate, pinnedSafe, type Ready, sameView } from "../src/lib/evaluate";
 import type { Proposal } from "../src/lib/link";
 import { getReceipt, read } from "../src/lib/rpc";
 import {
@@ -16,6 +16,7 @@ import {
   encodeExecution,
   EXECUTION_SUCCESS,
   hashTx,
+  inspectSafe,
   prepareCreation,
   SAFE_1_4_1,
 } from "../src/lib/safe";
@@ -132,6 +133,23 @@ test("the whole life of the Safe", async (t) => {
     assert.equal((await prepareCreation(CHAIN, owners, THRESHOLD)).exists, true);
   });
 
+  await t.test("a Safe created another way is refused, although its lists look right", async () => {
+    const owners = pin.owners.map((o) => o.address);
+    const plan = await prepareCreation(CHAIN, owners, THRESHOLD);
+    // The last argument is the number that, with the setup call, decides the address.
+    const data = `${plan.data.slice(0, 10 + 128)}${toHex(1n, { size: 32 }).slice(2)}${plan.data.slice(10 + 192)}`;
+    const receipt = await sendAs(sender, SAFE_1_4_1.proxyFactory, data as Hex);
+    const created = receipt.logs.find((l) => l.address === SAFE_1_4_1.proxyFactory.toLowerCase());
+    const other = getAddress(`0x${created!.topics[1]!.slice(26)}`);
+    assert.notEqual(other, pin.address);
+    const state = await inspectSafe(CHAIN, other, pin);
+    assert.equal(state.ok, false);
+    assert.deepEqual(
+      state.checks.filter((c) => c.state === "fail").map((c) => c.title),
+      ["Not created the expected way"],
+    );
+  });
+
   await t.test("an empty test proposal needs exactly three owners", async () => {
     const empty = propose("safe:empty", {}, await safeNow());
     const two = await ready(await signAll(empty, [0, 1]));
@@ -171,6 +189,10 @@ test("the whole life of the Safe", async (t) => {
 
     // The factory belongs to the collector, so this goes through its execute function.
     const tier = propose(`${factory.address}:tier`, { fee: "123", spacing: "7" }, await safeNow());
+    // An owner who read the old fee is shown the page again instead of signing.
+    const shown = await ready(fee);
+    assert.equal(sameView(shown, await ready(fee)), true);
+    assert.equal(sameView({ ...shown, now: "Off" }, shown), false);
     const enabled = await execute(await signAll(tier));
     assert.match(await enabled.description!.change!.read(), /tick spacing 7/);
   });
@@ -254,10 +276,10 @@ test("the whole life of the Safe", async (t) => {
     for (const [data, expected] of changes) {
       const snapshot = await rpc("evm_snapshot");
       await sendAs(pin.address, pin.address, data);
-      const r = await ready(await signAll(empty));
-      assert.match(failures(r).join(), expected);
-      assert.equal(r.canSign, false);
-      assert.equal(r.canExecute, false);
+      const r = await evaluate(await signAll(empty));
+      if (r.kind !== "safe-problem") assert.fail(r.kind);
+      const failed = r.safe.checks.filter((c) => c.state === "fail").map((c) => c.title);
+      assert.match(failed.join(), expected);
       await rpc("evm_revert", [snapshot]);
     }
     assert.deepEqual(failures(await ready(empty)), []);

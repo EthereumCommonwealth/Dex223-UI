@@ -37,9 +37,11 @@ type Answer = { kind: "value"; value: unknown } | { kind: "revert"; data: Hex | 
 
 /**
  * Ways a node says that the call itself failed. Only an answer about this call counts here: anything
- * else is node trouble. Nodes report a short balance or used-up gas without the word "revert".
+ * else is node trouble. Nodes word these differently and often without "revert": a USDT transfer
+ * above the balance comes back as "EVM error: InvalidFEOpcode".
  */
-const CALL_FAILED = /revert|insufficient (funds|balance)|out of gas|invalid opcode/i;
+const CALL_FAILED =
+  /revert|insufficient (funds|balance)|out of gas|invalid opcode|invalid jump|stack (under|over)flow|EVM error/i;
 
 const isHex = (v: unknown): v is Hex => typeof v === "string" && /^0x[0-9a-fA-F]*$/.test(v);
 
@@ -102,7 +104,8 @@ export async function agree<T = unknown>(
   method: string,
   params: unknown[],
 ): Promise<T> {
-  let failure = new NodesError("unreachable");
+  // A different answer matters more than a missing one, so it is not overwritten by a later timeout.
+  let disagreed = false;
   for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
     if (attempt > 0) await wait(RETRY_MS);
     const settled = await Promise.allSettled(NODES[chain].map((url) => ask(url, method, params)));
@@ -116,18 +119,15 @@ export async function agree<T = unknown>(
         : [],
     );
     const first = answers[0];
-    if (!first || answers.length < NEEDED) {
-      failure = new NodesError("unreachable");
-      continue;
-    }
+    if (!first || answers.length < NEEDED) continue;
     if (answers.some((a) => fingerprint(a) !== fingerprint(first))) {
-      failure = new NodesError("disagree");
+      disagreed = true;
       continue;
     }
     if (first.kind === "revert") throw new RevertError(revertReason(first.data));
     return first.value as T;
   }
-  throw failure;
+  throw new NodesError(disagreed ? "disagree" : "unreachable");
 }
 
 export interface Call {
@@ -179,11 +179,17 @@ export interface Receipt {
   logs: { address: Address; topics: Hex[]; data: Hex }[];
 }
 
-/** Only the fields the app uses, so extra fields one node adds do not look like a disagreement. */
+/**
+ * Null while the transaction is not final on two nodes. Throws when too few nodes answer at all.
+ * Only the fields the app uses, so extra fields one node adds do not look like a disagreement.
+ */
 export async function getReceipt(chain: ChainId, hash: Hex): Promise<Receipt | null> {
   const settled = await Promise.allSettled(
     NODES[chain].map((url) => ask(url, "eth_getTransactionReceipt", [hash])),
   );
+  if (settled.filter((s) => s.status === "fulfilled").length < NEEDED) {
+    throw new NodesError("unreachable");
+  }
   const receipts = settled.flatMap((s) => {
     if (s.status !== "fulfilled" || s.value.kind !== "value" || !s.value.value) return [];
     const r = s.value.value as Receipt;

@@ -3,10 +3,10 @@ import { type Address, formatEther, getAddress, type Hex, isAddressEqual } from 
 
 import { CHAINS } from "../config/chains";
 import { PINS } from "../config/network";
-import { evaluate, type Ready } from "../lib/evaluate";
+import { evaluate, type Ready, sameView } from "../lib/evaluate";
 import { type Proposal, proposalHash } from "../lib/link";
-import { getReceipt } from "../lib/rpc";
-import { dryRunExecution, encodeExecution, EXECUTION_SUCCESS, hashTx } from "../lib/safe";
+import { getReceipt, NodesError, read, RevertError } from "../lib/rpc";
+import { dryRunExecution, encodeExecution, EXECUTION_SUCCESS, hashTx, SAFE_ABI } from "../lib/safe";
 import { find, forgetSent, loadAll, save } from "../lib/store";
 import { sendTx, signTx, switchChain, WalletError } from "../lib/wallet";
 import { WalletList } from "./Connect";
@@ -24,14 +24,24 @@ import {
   Notice,
   ownerName,
   short,
+  StorageWarning,
   useLoad,
 } from "./parts";
 import { useWallet } from "./wallet";
 
-const messageOf = (error: unknown) =>
-  error instanceof WalletError
-    ? error.message
-    : "Something could not be checked, so nothing was sent. Try again.";
+const messageOf = (error: unknown) => {
+  if (error instanceof WalletError) return error.message;
+  if (error instanceof RevertError) {
+    return `The full test run failed: ${error.reason}. Nothing was sent.`;
+  }
+  if (error instanceof NodesError) {
+    return error.reason === "disagree"
+      ? "The nodes gave different answers. One may be wrong, so nothing was sent."
+      : "Fewer than two nodes answered, so nothing was sent. Try again.";
+  }
+  console.error(error);
+  return "Something could not be checked, so nothing was sent. Try again.";
+};
 
 const Row = ({ name, children }: { name: string; children: React.ReactNode }) => (
   <div>
@@ -126,16 +136,33 @@ function Sent({
   onExecuted: () => void;
 }) {
   const { tx } = ready.proposal;
-  const [result, setResult] = useState<{ ok: boolean; block: string } | null>(null);
+  // used: whether the number is taken by now. Null when that could not be read.
+  const [result, setResult] = useState<{
+    ok: boolean;
+    block: string;
+    used: boolean | null;
+  } | null>(null);
+  const [trouble, setTrouble] = useState(false);
   const [after, setAfter] = useState<"match" | "differs" | "unknown" | null>(null);
   const change = ready.description?.change;
 
   useEffect(() => {
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
+    let misses = 0;
     const poll = async () => {
-      const receipt = await getReceipt(tx.chain, hash).catch(() => null);
+      const receipt = await getReceipt(tx.chain, hash).then(
+        (r) => {
+          misses = 0;
+          return r;
+        },
+        () => {
+          misses++;
+          return null;
+        },
+      );
       if (!live) return;
+      setTrouble(misses >= 3);
       if (!receipt) {
         timer = setTimeout(() => void poll(), 4000);
         return;
@@ -148,7 +175,15 @@ function Sent({
             l.topics[0] === EXECUTION_SUCCESS &&
             l.topics[1] === ready.hashes.safeTx.toLowerCase(),
         );
-      setResult({ ok, block: Number(receipt.blockNumber).toLocaleString("en-US") });
+      // Someone else may have executed the same proposal first, which makes this copy fail.
+      const used = ok
+        ? true
+        : await read(tx.chain, tx.safe, SAFE_ABI, "nonce").then(
+            (nonce) => nonce > tx.nonce,
+            () => null,
+          );
+      if (!live) return;
+      setResult({ ok, used, block: Number(receipt.blockNumber).toLocaleString("en-US") });
       if (ok) onExecuted();
       if (ok && change) {
         const value = await change.read().catch(() => null);
@@ -182,6 +217,12 @@ function Sent({
           Sent as <code>{`${hash.slice(0, 10)}…${hash.slice(-4)}`}</code>. If you sped it up or
           canceled it in your wallet, check there for the new one.
         </p>
+        {trouble && (
+          <p className="alert warn" role="status">
+            <Icon name="warning" size={18} />
+            The nodes are not answering, so this page cannot tell whether it ran.
+          </p>
+        )}
         {link}
         <Button look="secondary" onClick={onAgain}>
           Check the proposal again
@@ -190,7 +231,7 @@ function Sent({
     );
   }
   return (
-    <Card title={result.ok ? "Done" : "It did not run"}>
+    <Card title={result.ok ? "Done" : "Your transaction failed"}>
       <CheckList
         checks={[
           result.ok
@@ -202,7 +243,12 @@ function Sent({
             : {
                 state: "fail",
                 title: `Failed in block ${result.block}`,
-                detail: "The Safe did not report success. Nothing changed.",
+                detail:
+                  result.used === null
+                    ? "Whether the proposal ran another way could not be read. Check before trying again."
+                    : result.used
+                      ? `Number ${tx.nonce} was used by another transaction, maybe this same proposal sent by someone else. Check the Safe on Etherscan before proposing it again.`
+                      : "This transaction changed nothing, and the proposal can still be executed.",
               },
           ...(after === "match" && change
             ? [
@@ -241,10 +287,13 @@ type Step = { at: "idle" } | { at: "wallet" } | { at: "checking" } | { at: "erro
 function Panel({
   ready,
   reload,
+  onChanged,
   onExecuted,
 }: {
   ready: Ready;
   reload: () => void;
+  /** The chain moved since the owner read the page: show it again instead of opening the wallet. */
+  onChanged: () => void;
   onExecuted: () => void;
 }) {
   const { proposal, safe, signatures, description, hashes } = ready;
@@ -294,8 +343,8 @@ function Panel({
     try {
       // The chain may have moved since the page loaded, so everything is checked once more.
       const fresh = await evaluate(proposal);
-      if (fresh.kind !== "ready" || !fresh.canSign) {
-        reload();
+      if (fresh.kind !== "ready" || !fresh.canSign || !sameView(ready, fresh)) {
+        onChanged();
         return;
       }
       setStep({ at: "wallet" });
@@ -312,8 +361,8 @@ function Panel({
     setStep({ at: "checking" });
     try {
       const fresh = await evaluate(proposal);
-      if (fresh.kind !== "ready" || !fresh.canExecute) {
-        reload();
+      if (fresh.kind !== "ready" || !fresh.canExecute || !sameView(ready, fresh)) {
+        onChanged();
         return;
       }
       const data = encodeExecution(tx, fresh.signatures, fresh.safe.threshold);
@@ -461,7 +510,17 @@ function Panel({
   }
 
   return (
-    <Card title={enough && !ready.used ? "Ready to execute" : signed ? "You signed" : "Signatures"}>
+    <Card
+      title={
+        ready.canExecute
+          ? "Ready to execute"
+          : enough && !ready.used
+            ? "Fully signed"
+            : signed
+              ? "You signed"
+              : "Signatures"
+      }
+    >
       <Signers ready={ready} />
       <hr />
       {body}
@@ -507,6 +566,7 @@ export function Review({ proposal: fromLink }: { proposal: Proposal }) {
     };
   });
   const [executed, setExecuted] = useState(false);
+  const [changed, setChanged] = useState(false);
   const { data, error, loading, reload } = useLoad(() => evaluate(proposal), [proposal]);
 
   // Keep only proposals an owner really signed, so a random link cannot fill the list.
@@ -533,6 +593,33 @@ export function Review({ proposal: fromLink }: { proposal: Proposal }) {
       <Notice icon="info" tone="red" title="This link is for a different Safe">
         Its address is not the DEX223 Safe. Do not sign it, and tell the other owners who sent it.
       </Notice>
+    );
+  }
+
+  if (data.kind === "safe-problem") {
+    return (
+      <>
+        <a className="back" href="#/">
+          <Icon name="back" /> All proposals
+        </a>
+        <div className="title">
+          <h1>The Safe does not pass its checks</h1>
+          <p className="muted large">
+            Signing is off for every proposal. Right after an owner or the number of signatures
+            changes this is expected, until the published list in this app is updated. At any other
+            time, sign nothing and tell the other owners.
+          </p>
+        </div>
+        {data.used && (
+          <p className="alert warn">
+            <Icon name="info" size={18} />
+            Number {String(proposal.tx.nonce)} was already used, so this proposal cannot run again.
+          </p>
+        )}
+        <Card title="What is wrong" tone="danger">
+          <CheckList checks={data.safe.checks.filter((c) => c.state === "fail")} />
+        </Card>
+      </>
     );
   }
 
@@ -565,6 +652,13 @@ export function Review({ proposal: fromLink }: { proposal: Proposal }) {
         </div>
         <h1>{description?.title ?? "This proposal cannot be signed here"}</h1>
       </div>
+      <StorageWarning />
+      {changed && (
+        <p className="alert warn" role="alert">
+          <Icon name="warning" size={18} />
+          Something changed since you opened this page, so your wallet was not asked. Read it again.
+        </p>
+      )}
       <div className="columns">
         <div className="stack">
           {failed.length > 0 && (
@@ -614,7 +708,15 @@ export function Review({ proposal: fromLink }: { proposal: Proposal }) {
         <aside className="stack">
           {description ? (
             <>
-              <Panel ready={data} reload={reload} onExecuted={() => setExecuted(true)} />
+              <Panel
+                ready={data}
+                reload={reload}
+                onChanged={() => {
+                  setChanged(true);
+                  reload();
+                }}
+                onExecuted={() => setExecuted(true)}
+              />
               {!data.used && !executed && (
                 <Card title="Your wallet will show">
                   <HashBox title="Message hash" value={data.hashes.message} />

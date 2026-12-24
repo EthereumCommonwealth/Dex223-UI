@@ -11,7 +11,8 @@ import { type Address, getAddress, isAddressEqual } from "viem";
 import { type ChainId, PINS } from "../config/network";
 import type { Impact } from "../lib/describe";
 import { NodesError } from "../lib/rpc";
-import type { Check } from "../lib/safe";
+import { type Check, ReleaseError } from "../lib/safe";
+import { storageWorks } from "../lib/store";
 import { Icon, type IconName } from "./icons";
 
 export const groups = (hex: string) =>
@@ -155,12 +156,15 @@ export const CopyButton = ({
   return (
     <Button
       {...rest}
-      onClick={() =>
-        navigator.clipboard.writeText(text).then(
-          () => setState("copied"),
-          () => setState("failed"),
-        )
-      }
+      onClick={async () => {
+        try {
+          // The clipboard is missing altogether in some in-app browsers.
+          await navigator.clipboard.writeText(text);
+          setState("copied");
+        } catch {
+          setState("failed");
+        }
+      }}
     >
       <span aria-live="polite">
         {state === "copied" ? "Copied" : state === "failed" ? "Could not copy" : children}
@@ -193,6 +197,13 @@ export const NodeProblem = ({ error, retry }: { error: unknown; retry: () => voi
       </Notice>
     );
   }
+  if (error instanceof ReleaseError) {
+    return (
+      <Notice icon="warning" tone="red" title="Not the official Safe contracts" action={again}>
+        {error.message} Do not create or use a Safe here, and tell the other owners.
+      </Notice>
+    );
+  }
   return (
     <Notice icon="info" tone="red" title="Could not check the Safe" action={again}>
       {error instanceof NodesError
@@ -201,6 +212,16 @@ export const NodeProblem = ({ error, retry }: { error: unknown; retry: () => voi
     </Notice>
   );
 };
+
+/** Shown wherever saved proposals matter, because a missing one would otherwise look like none. */
+export const StorageWarning = () =>
+  storageWorks() ? null : (
+    <p className="alert warn" role="status">
+      <Icon name="warning" size={18} />
+      This browser cannot save proposals. Keep the link yourself, and check on Etherscan before
+      executing anything twice.
+    </p>
+  );
 
 export interface Loaded<T> {
   data: T | undefined;
@@ -220,7 +241,10 @@ export function useLoad<T>(load: () => Promise<T>, deps: DependencyList): Loaded
     setState({ loading: true });
     load().then(
       (data) => live && setState({ data, loading: false }),
-      (error: unknown) => live && setState({ error, loading: false }),
+      (error: unknown) => {
+        console.error(error);
+        if (live) setState({ error, loading: false });
+      },
     );
     return () => {
       live = false;

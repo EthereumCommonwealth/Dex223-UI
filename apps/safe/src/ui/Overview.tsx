@@ -23,6 +23,7 @@ import {
   Notice,
   ownerName,
   short,
+  StorageWarning,
   useLoad,
 } from "./parts";
 import { useWallet } from "./wallet";
@@ -50,7 +51,7 @@ function ProposalRow({
     : used
       ? (["grey", "Number used"] as const)
       : enough
-        ? (["green", nonce === safe.nonce ? "Ready" : "Signed, waiting"] as const)
+        ? (["green", nonce === safe.nonce ? "Fully signed" : "Signed, waiting"] as const)
         : safe.owners.some(isMe) && !signers.some(isMe)
           ? (["purple", "Your turn"] as const)
           : (["grey", "Needs signatures"] as const);
@@ -152,6 +153,7 @@ export function Overview({ chain }: { chain: ChainId }) {
   ];
   return (
     <>
+      <StorageWarning />
       <section className={`card ${safe.ok ? "" : "danger"}`}>
         <div className="summary">
           <span className={`tile ${safe.ok ? "green" : "red"}`}>

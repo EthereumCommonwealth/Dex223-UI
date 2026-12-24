@@ -53,6 +53,12 @@ const publishText = (chain: ChainId, address: Address, owners: readonly Address[
     "    owners: [",
     ...owners.map((o, i) => `      { name: "${OWNER_NAMES[i]}", address: "${o}" },`),
     "    ],",
+    "    created: {",
+    "      owners: [",
+    ...owners.map((o) => `        "${o}",`),
+    "      ],",
+    `      threshold: ${THRESHOLD},`,
+    "    },",
     "  },",
   ].join("\n");
 
@@ -73,7 +79,8 @@ function Created({
         <>
           <p className="muted">
             Next, publish it in this app: put the text below in apps/safe/src/config/network.ts by
-            pull request. Every owner should compare their own address with that pull request.
+            pull request. Before it is merged, every owner enters the four addresses on this page
+            and checks that the Safe address here is the one in the pull request.
           </p>
           <pre>{publishText(chain, safe.address, owners)}</pre>
           <CopyButton text={publishText(chain, safe.address, owners)}>Copy this text</CopyButton>
@@ -97,19 +104,30 @@ function Creation({ chain, owners }: { chain: ChainId; owners: readonly Address[
       ? await inspectSafe(chain, creation.address, {
           threshold: THRESHOLD,
           owners: owners.map((address) => ({ address })),
+          created: { owners, threshold: THRESHOLD },
         })
       : null;
     return { creation, safe };
   }, [chain, owners]);
   const { reload } = plan;
+  const planned = plan.data && "creation" in plan.data ? plan.data.creation?.address : undefined;
 
   useEffect(() => {
     if (!sent) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     const poll = async () => {
-      const receipt = await getReceipt(chain, sent).catch(() => null);
+      // A sped-up transaction gets a new hash, so the Safe itself is looked for as well.
+      const [receipt, code] = await Promise.all([
+        getReceipt(chain, sent).catch(() => null),
+        planned ? getCode(chain, planned).catch(() => "0x") : "0x",
+      ]);
       if (!live) return;
+      if (code !== "0x") {
+        setSent(null);
+        reload();
+        return;
+      }
       if (!receipt) {
         timer = setTimeout(() => void poll(), 4000);
         return;
@@ -123,7 +141,7 @@ function Creation({ chain, owners }: { chain: ChainId; owners: readonly Address[
       live = false;
       clearTimeout(timer);
     };
-  }, [chain, sent, reload]);
+  }, [chain, sent, planned, reload]);
 
   if (plan.loading) return <Loading>Checking the owners and the Safe contracts</Loading>;
   if (plan.error || !plan.data) return <NodeProblem error={plan.error} retry={reload} />;
@@ -158,7 +176,29 @@ function Creation({ chain, owners }: { chain: ChainId; owners: readonly Address[
         must get this same result.
       </p>
       {sent ? (
-        <p role="status">Waiting for the network. This page updates by itself.</p>
+        <>
+          <p role="status">
+            Waiting for the network. This page updates by itself, also if you speed the transaction
+            up in your wallet.
+          </p>
+          <a
+            className="button outline"
+            href={`${CHAINS[chain].explorer}/tx/${sent}`}
+            target="_blank"
+            rel="noreferrer noopener"
+          >
+            View on Etherscan
+          </a>
+          <Button
+            look="secondary"
+            onClick={() => {
+              setSent(null);
+              reload();
+            }}
+          >
+            I canceled it, start again
+          </Button>
+        </>
       ) : !connection ? (
         <WalletList />
       ) : connection.chain !== chain ? (

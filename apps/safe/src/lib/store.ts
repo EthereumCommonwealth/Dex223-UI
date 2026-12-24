@@ -20,6 +20,17 @@ export interface Saved {
 
 const idOf = (proposal: Proposal) => hashTx(proposal.tx).safeTx;
 
+/** False when the browser blocks storage or it is full, so nothing here will be remembered. */
+export function storageWorks(): boolean {
+  try {
+    localStorage.setItem(`${KEY}:test`, "1");
+    localStorage.removeItem(`${KEY}:test`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** Saved rows get the same strict parsing as a link: storage is not trusted either. */
 export function loadAll(): Saved[] {
   let rows: unknown;
@@ -44,7 +55,7 @@ const write = (all: Saved[]) => {
   try {
     localStorage.setItem(KEY, JSON.stringify(rows));
   } catch {
-    // Storage can be full or off. The link still carries everything.
+    // Storage can be full or off: storageWorks() tells the owner. The link carries the signatures.
   }
 };
 

@@ -23,6 +23,8 @@ export const pinnedSafe = (chain: ChainId) => {
 export type Evaluation =
   | { kind: "no-safe" }
   | { kind: "other-safe" }
+  /** The Safe itself fails its checks. That says nothing about the proposal. */
+  | { kind: "safe-problem"; safe: SafeState; used: boolean }
   | {
       kind: "ready";
       proposal: Proposal;
@@ -42,6 +44,13 @@ export type Evaluation =
 
 export type Ready = Extract<Evaluation, { kind: "ready" }>;
 
+/** Everything on the page that an owner judges and the chain can change. */
+const judged = ({ now, checks }: Ready) =>
+  JSON.stringify([now, checks.filter((c) => c.state !== "pass")]);
+
+/** False when an owner would be agreeing to something other than what they read. */
+export const sameView = (shown: Ready, fresh: Ready) => judged(shown) === judged(fresh);
+
 const pass = (title: string, detail: string): Check => ({ state: "pass", title, detail });
 const warn = (title: string, detail: string): Check => ({ state: "warn", title, detail });
 const fail = (title: string, detail: string): Check => ({ state: "fail", title, detail });
@@ -57,6 +66,7 @@ export async function evaluate(proposal: Proposal): Promise<Evaluation> {
   if (!isAddressEqual(pin.address, tx.safe)) return { kind: "other-safe" };
 
   const safe = await inspectSafe(tx.chain, pin.address, pin);
+  if (!safe.ok) return { kind: "safe-problem", safe, used: tx.nonce < safe.nonce };
   const hashes = hashTx(tx);
   const { valid, dropped } = await verifySignatures(
     hashes.safeTx,
@@ -64,20 +74,6 @@ export async function evaluate(proposal: Proposal): Promise<Evaluation> {
     proposal.signatures,
   );
   const base = { kind: "ready" as const, proposal, safe, hashes, signatures: valid, dropped };
-  if (!safe.ok) {
-    return {
-      ...base,
-      description: null,
-      blocked: null,
-      now: null,
-      checks: safe.checks.filter((c) => c.state === "fail"),
-      used: false,
-      isNext: false,
-      canSign: false,
-      canExecute: false,
-    };
-  }
-
   const explained = explain(tx, safe);
   const used = tx.nonce < safe.nonce;
   const isNext = tx.nonce === safe.nonce;

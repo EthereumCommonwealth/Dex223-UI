@@ -15,7 +15,7 @@ import {
 
 import { ABIS, findContract, type Known, nameOf } from "../config/contracts";
 import type { ChainId } from "../config/network";
-import { getCode, read } from "./rpc";
+import { getCode, NodesError, read } from "./rpc";
 import { type Check, isWalletCode, SAFE_ABI, type SafeState, type SafeTx } from "./safe";
 
 export type Impact = "low" | "medium" | "high";
@@ -325,7 +325,10 @@ function describeCollector(context: Context, contract: Known, data: Hex): Core {
           { name: "Keep when the default changes", value: custom ? "Yes" : "No" },
         ],
         check: async () => {
-          const factory = await read(chain, pool, STATE_ABI, "factory").catch(() => null);
+          const factory = await read(chain, pool, STATE_ABI, "factory").catch((e: unknown) => {
+            if (e instanceof NodesError) throw e;
+            return null;
+          });
           return factory && contract.factory && isAddressEqual(factory, contract.factory)
             ? []
             : [

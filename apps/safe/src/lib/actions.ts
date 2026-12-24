@@ -74,9 +74,8 @@ const toFee = (values: Values, key: string) => {
 
 const toInteger = (values: Values, key: string, max: bigint) => {
   const text = (values[key] ?? "").trim();
-  if (!/^\d{1,40}$/.test(text) || BigInt(text) > max) {
-    throw new FieldError(key, "Enter a whole number.");
-  }
+  if (!/^\d{1,40}$/.test(text)) throw new FieldError(key, "Enter a whole number.");
+  if (BigInt(text) > max) throw new FieldError(key, `Enter ${max} or less.`);
   return BigInt(text);
 };
 

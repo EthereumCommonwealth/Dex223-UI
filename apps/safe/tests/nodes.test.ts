@@ -28,6 +28,21 @@ test("nodes: one lying node stops everything", async () => {
   await assert.rejects(ask, reason("disagree"));
 });
 
+test("nodes: a different answer is still reported when a node drops out later", async () => {
+  let calls = 0;
+  fakeNodes(urls, (_, __, node) =>
+    calls++ >= 3 && node > 0 ? DOWN : node === 2 ? "0xff" : "0xab",
+  );
+  await assert.rejects(ask, reason("disagree"));
+});
+
+test("nodes: a receipt nobody can give is node trouble, not a slow network", async () => {
+  fakeNodes(urls, (_, __, node) => (node === 0 ? null : DOWN));
+  await assert.rejects(() => getReceipt(1, "0xaa"), reason("unreachable"));
+  fakeNodes(urls, () => null);
+  assert.equal(await getReceipt(1, "0xaa"), null);
+});
+
 test("nodes: a single answer is not enough", async () => {
   fakeNodes(urls, (_, __, node) => (node === 0 ? "0xab" : DOWN));
   await assert.rejects(ask, reason("unreachable"));
@@ -46,6 +61,8 @@ test("nodes: a call that fails without the word revert is an answer, node troubl
     "insufficient balance for transfer",
     "out of gas",
     "invalid opcode: INVALID",
+    // USDT sent above the balance, as all three mainnet nodes report it.
+    "EVM error: InvalidFEOpcode",
   ]) {
     fakeNodes(urls, () => new NodeSays(-32000, text));
     await assert.rejects(ask, (e) => e instanceof RevertError, text);
@@ -78,7 +95,11 @@ test("a contract that is not the Safe is never asked who its owners are", async 
     if (method === "eth_call") called = true;
     return method === "eth_getCode" ? "0x6001" : pad(SINGLETON, { size: 32 });
   });
-  const state = await inspectSafe(1, A, { threshold: 3, owners: [] });
+  const state = await inspectSafe(1, A, {
+    threshold: 3,
+    owners: [],
+    created: { owners: [], threshold: 3 },
+  });
   assert.equal(state.ok, false);
   assert.equal(called, false);
   assert.ok(encodeFunctionResult({ abi: SAFE_ABI, functionName: "nonce", result: 1n }) === word(1));

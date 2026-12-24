@@ -170,7 +170,7 @@ function Form({ action, chain, safe }: { action: Action; chain: ChainId; safe: S
           <small id="field-nonce-help">
             {error?.key === "nonce"
               ? error.text
-              : `The next free number is ${suggested}. Proposals run in order.`}
+              : `${suggested} is the next number this browser has no proposal for. Proposals run in order.`}
           </small>
         </div>
         <Button type="submit">Review proposal</Button>

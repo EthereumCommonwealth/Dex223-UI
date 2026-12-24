@@ -63,15 +63,26 @@ export function watchWallets(onChange: (wallets: Wallet[]) => void): () => void 
   };
 }
 
-const codeOf = (error: unknown) =>
-  typeof error === "object" && error !== null ? (error as { code?: unknown }).code : undefined;
+/** Wallets reject with plain objects as well as with Error. */
+const detailsOf = (error: unknown) =>
+  (typeof error === "object" && error !== null ? error : {}) as {
+    code?: unknown;
+    message?: unknown;
+  };
 
 async function request<T>(wallet: Wallet, method: string, params?: unknown): Promise<T> {
   try {
     return (await wallet.provider.request({ method, ...(params ? { params } : {}) })) as T;
   } catch (error) {
-    if (codeOf(error) === 4001) throw new WalletError("rejected", "You rejected the request.");
-    const text = error instanceof Error ? error.message : "The wallet did not answer.";
+    const { code, message } = detailsOf(error);
+    if (code === 4001) throw new WalletError("rejected", "You rejected the request.");
+    if (code === -32002) {
+      throw new WalletError("failed", "Your wallet already has an open request. Finish it there.");
+    }
+    if (code === 4902) {
+      throw new WalletError("failed", "Add this network to your wallet first, then try again.");
+    }
+    const text = typeof message === "string" && message ? message : "The wallet did not answer.";
     throw new WalletError("failed", text.slice(0, 200));
   }
 }
@@ -84,7 +95,10 @@ const firstAccount = (accounts: unknown): Address | null => {
 export async function connect(wallet: Wallet, silent = false): Promise<Connection | null> {
   const accounts = await request(wallet, silent ? "eth_accounts" : "eth_requestAccounts");
   const account = firstAccount(accounts);
-  if (!account) return null;
+  if (!account) {
+    if (silent) return null;
+    throw new WalletError("failed", "The wallet shared no Ethereum account.");
+  }
   return { wallet, account, chain: Number(await request<Hex>(wallet, "eth_chainId")) };
 }
 
