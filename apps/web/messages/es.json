@@ -40,8 +40,7 @@
     "send": "Enviar",
     "revenue": "Ingresos",
     "governance": "Gobernanza",
-    "rewards": "Recompensas",
-    "multisig": "Multifirma"
+    "rewards": "Recompensas"
   },
   "Swap": {
     "high_price_impact_warning": "Impacto en el precio alto ({impact}%). Recibirás bastante menos que el precio actual de mercado.",
@@ -2055,10 +2054,6 @@
     "governance": {
       "title": "Gobernanza de DEX223",
       "description": "Cómo funcionarán la gobernanza y la votación on-chain de comisiones en DEX223, y qué cubre la próxima fase."
-    },
-    "multisig": {
-      "title": "Multifirma",
-      "description": "Propón, aprueba y ejecuta transacciones multifirma."
     },
     "send": {
       "title": "Envío seguro",

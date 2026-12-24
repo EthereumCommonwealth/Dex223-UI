@@ -26,7 +26,7 @@ function rewriteConverterHostPath(pathname: string): string | null {
 // Account and id-keyed routes. Google may still fetch a linked URL, so mark
 // them noindex even when robots.txt also skips them.
 const PRIVATE_PATH =
-  /^\/(?:[a-z]{2}\/)?(?:portfolio|pools\/positions|send|pay|dev|requests|multisig|remove\/|increase\/|pool\/|margin-trading\/(?:position|lending-order))(?:\/|$)/;
+  /^\/(?:[a-z]{2}\/)?(?:portfolio|pools\/positions|send|pay|dev|requests|remove\/|increase\/|pool\/|margin-trading\/(?:position|lending-order))(?:\/|$)/;
 
 export default function middleware(request: NextRequest) {
   const host = request.headers.get("host") ?? "";
