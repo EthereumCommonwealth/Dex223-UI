@@ -48,7 +48,6 @@ export type SeoPage =
   | "revenue"
   | "markets"
   | "governance"
-  | "multisig"
   | "send"
   | "pay";
 

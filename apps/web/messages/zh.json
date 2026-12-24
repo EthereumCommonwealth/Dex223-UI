@@ -40,8 +40,7 @@
     "send": "发送",
     "revenue": "收益",
     "governance": "治理",
-    "rewards": "奖励",
-    "multisig": "多签"
+    "rewards": "奖励"
   },
   "Swap": {
     "high_price_impact_warning": "价格影响较高（{impact}%）。你收到的数量将明显低于当前市场价格。",
@@ -2055,10 +2054,6 @@
     "governance": {
       "title": "DEX223 治理",
       "description": "DEX223 治理与链上费用投票将如何运作，以及下一阶段的内容。"
-    },
-    "multisig": {
-      "title": "多签",
-      "description": "发起、批准并执行多签交易。"
     },
     "send": {
       "title": "安全发送",

@@ -4,7 +4,6 @@
     "swap": "Swap",
     "margin_trading": "Margin trading",
     "buy_crypto": "Fiat",
-    "multisig": "Multisig",
     "pools": "Pools",
     "borrow_lend": "Borrow/Lend",
     "portfolio": "Portfolio",
@@ -2068,10 +2067,6 @@
     "governance": {
       "title": "DEX223 Governance",
       "description": "How DEX223 governance and on-chain fee voting will work, and what the next phase covers."
-    },
-    "multisig": {
-      "title": "Multisig",
-      "description": "Propose, approve and execute multisig transactions."
     },
     "send": {
       "title": "Safe Send",
