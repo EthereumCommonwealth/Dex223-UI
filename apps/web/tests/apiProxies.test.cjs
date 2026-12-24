@@ -26,7 +26,7 @@ function load(file) {
   return mod.exports;
 }
 
-const { proxySubgraph } = load("lib/server/subgraphProxy");
+const { proxySubgraph, createBackupCheck } = load("lib/server/subgraphProxy");
 const { proxyRpc, RPC_MAX_LOG_RANGE } = load("lib/server/rpcProxy");
 const { createRateLimiter } = load("lib/server/rateLimit");
 
@@ -130,6 +130,156 @@ test("subgraph: GET, missing key and rate limit are refused", async () => {
     (await proxySubgraph("exchange-mainnet", post({ query: "{ x }" }), opts)).status,
     429,
   );
+});
+
+// --- Subgraph backup (our Studio copy) when the gateway cannot answer ---
+
+const QUERY = { query: "{ pools { id } }" };
+const NO_INDEXER = {
+  errors: [
+    { message: "bad indexers: {0x0a015d9e17d3978164486473a2ddbb654418db07: BadResponse(400)}" },
+  ],
+};
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+
+// `gateway` answers the gateway call; the backup is `lag` seconds behind the chain.
+function withBackup({ gateway, backup, lag = 20, hasIndexingErrors = false, clock }) {
+  const seen = { gateway: 0, check: 0, backup: 0, calls: [] };
+  const fetchImpl = async (url, init) => {
+    seen.calls.push({ url: String(url), init });
+    if (String(url).startsWith("https://gateway.thegraph.com/")) {
+      seen.gateway += 1;
+      return gateway();
+    }
+    assert.match(String(url), /^https:\/\/api\.studio\.thegraph\.com\/query\/1760635\//);
+    if (init.body.includes("_meta")) {
+      seen.check += 1;
+      const block = { timestamp: nowSeconds() - lag };
+      return json({ data: { _meta: { hasIndexingErrors, block } } });
+    }
+    seen.backup += 1;
+    return backup ? backup() : json({ data: { pools: [{ id: "0xbackup" }] } });
+  };
+  const options = {
+    apiKey: GRAPH_KEY,
+    fetchImpl,
+    limiter: roomy(),
+    backupCheck: createBackupCheck(clock),
+  };
+  const ask = (target = "exchange-mainnet") => proxySubgraph(target, post(QUERY), options);
+  return { seen, ask };
+}
+
+const quiet = async (run) => {
+  const original = console.warn;
+  const lines = [];
+  console.warn = (line) => lines.push(String(line));
+  try {
+    await run(lines);
+  } finally {
+    console.warn = original;
+  }
+};
+
+test("subgraph backup: answers when the gateway fails, and never gets the key", async () => {
+  const failures = {
+    "bad indexers": () => json(NO_INDEXER),
+    "HTTP 500": () => json({ error: "x" }, 500),
+    "HTML 502": () => new Response("<html>", { status: 502 }),
+    "HTTP 429": () => json({ error: "slow down" }, 429),
+    "HTTP 402": () => json({ error: "payment required" }, 402),
+    "auth error": () => json({ errors: [{ message: `auth error: ${GRAPH_KEY}` }] }),
+    "network error": () => {
+      throw new Error("ECONNRESET");
+    },
+  };
+  for (const [name, gateway] of Object.entries(failures)) {
+    await quiet(async (lines) => {
+      const { seen, ask } = withBackup({ gateway });
+      const res = await ask();
+      assert.equal(res.status, 200, name);
+      assert.deepEqual((await res.clone().json()).data, { pools: [{ id: "0xbackup" }] }, name);
+      await assertNoKey(res);
+      for (const { url, init } of seen.calls.slice(1)) {
+        assert.ok(!JSON.stringify([url, init]).includes(GRAPH_KEY), `${name}: key sent to backup`);
+        assert.equal(init.headers.authorization, undefined, name);
+      }
+      assert.equal(lines.length, 1, name);
+      assert.ok(!lines[0].includes(GRAPH_KEY), `${name}: key in the log`);
+    });
+  }
+});
+
+test("subgraph backup: not asked when the gateway answered or the query is at fault", async () => {
+  const answers = {
+    data: () => json({ data: { pools: [] } }),
+    "partial data": () => json({ data: { pools: [] }, errors: [{ message: "bad indexers: x" }] }),
+    "unknown field": () => json({ errors: [{ message: "Type `Pool` has no field `nope`" }] }),
+    "first too large": () =>
+      json({
+        errors: [
+          {
+            message:
+              "bad indexers: {0x0a: BadResponse(unattestable response: The `first` argument must be between 0 and 1000, but is 5000)}",
+          },
+        ],
+      }),
+    "firewall page": () => new Response("<!DOCTYPE html>", { status: 403 }),
+  };
+  for (const [name, gateway] of Object.entries(answers)) {
+    const { seen, ask } = withBackup({ gateway });
+    await ask();
+    assert.deepEqual([seen.gateway, seen.check, seen.backup], [1, 0, 0], name);
+  }
+});
+
+test("subgraph backup: skipped when it is behind the chain or has indexing errors", async () => {
+  for (const state of [{ lag: 31 * 60 }, { hasIndexingErrors: true }]) {
+    await quiet(async () => {
+      const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER), ...state });
+      const res = await ask();
+      assert.equal(seen.backup, 0);
+      assert.deepEqual(await res.json(), NO_INDEXER);
+    });
+  }
+});
+
+test("subgraph backup: when it fails too, the gateway's own error goes back", async () => {
+  const replies = {
+    // Studio answers an unknown version with 200 and no data.
+    "not found": () => json({ message: "Not found" }),
+    limited: () => json({ error: "rate limit" }, 429),
+    html: () => new Response("<html>", { status: 200 }),
+    down: () => {
+      throw new Error("ECONNRESET");
+    },
+  };
+  for (const [name, backup] of Object.entries(replies)) {
+    await quiet(async () => {
+      const res = await withBackup({ gateway: () => json(NO_INDEXER), backup }).ask();
+      assert.equal(res.status, 200, name);
+      assert.deepEqual(await res.json(), NO_INDEXER, name);
+    });
+  }
+});
+
+test("subgraph backup: its state is checked once a minute, not per query", async () => {
+  await quiet(async () => {
+    let now = Date.now();
+    const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER), clock: () => now });
+    await Promise.all([ask(), ask(), ask()]);
+    assert.deepEqual([seen.check, seen.backup], [1, 3]);
+    now += 61_000;
+    await ask();
+    assert.deepEqual([seen.check, seen.backup], [2, 4]);
+  });
+});
+
+test("subgraph backup: a target without one returns the gateway's error", async () => {
+  const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER) });
+  const res = await ask("autolisting-mainnet");
+  assert.deepEqual(await res.json(), NO_INDEXER);
+  assert.deepEqual([seen.check, seen.backup], [0, 0]);
 });
 
 test("rpc: disallowed method is refused before any upstream call", async () => {

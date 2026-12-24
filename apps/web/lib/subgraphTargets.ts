@@ -16,6 +16,16 @@ export const GATEWAY_SUBGRAPHS = {
 
 export type GatewaySubgraph = keyof typeof GATEWAY_SUBGRAPHS;
 
+/**
+ * Our own Subgraph Studio copy of a gateway subgraph, for when the gateway has no indexer that can
+ * answer. It runs the same build as the published subgraph, needs no key, and is limited to 3,000
+ * queries a day. Publishing a new version means deploying it to Studio too.
+ */
+export const BACKUP_SUBGRAPHS: Partial<Record<GatewaySubgraph, string>> = {
+  "exchange-mainnet":
+    "https://api.studio.thegraph.com/query/1760635/dex-223-v-1-mainnet/version/latest",
+};
+
 /** Path of the same-origin proxy for a gateway subgraph. */
 export function subgraphProxyPath(target: GatewaySubgraph): string {
   return `/api/subgraph/${target}`;
