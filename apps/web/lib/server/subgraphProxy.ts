@@ -1,64 +1,19 @@
 import { BACKUP_SUBGRAPHS, GATEWAY_SUBGRAPHS, type GatewaySubgraph } from "../subgraphTargets";
 import { clientIp, createRateLimiter, jsonResponse, type RateLimiter, readBody } from "./rateLimit";
+import { type AskBackup, createBackupClient } from "./subgraphBackup";
 
 export const SUBGRAPH_MAX_BODY_BYTES = 64 * 1024;
 const SUBGRAPH_REQUESTS_PER_MINUTE = 120;
 
 const defaultLimiter = createRateLimiter(SUBGRAPH_REQUESTS_PER_MINUTE, 60_000);
 
-const GATEWAY_TIMEOUT_MS = 15_000;
-// With a backup to try, give up on a hanging gateway sooner.
-const GATEWAY_WITH_BACKUP_TIMEOUT_MS = 10_000;
-const BACKUP_TIMEOUT_MS = 8_000;
-const BACKUP_CHECK_TIMEOUT_MS = 4_000;
-/** A backup further behind the chain than this is not used: old pools and prices would mislead. */
-const BACKUP_MAX_LAG_SECONDS = 30 * 60;
-const BACKUP_CHECK_TTL_MS = 60_000;
-
-/** Whether the backup at `url` is usable right now. */
-export type BackupCheck = (url: string, fetchImpl: typeof fetch) => Promise<boolean>;
-
-/** Asks a backup for its indexing state, at most once a minute per server instance. */
-export function createBackupCheck(now: () => number = Date.now): BackupCheck {
-  const checked = new Map<string, { at: number; usable: Promise<boolean> }>();
-
-  const ask = async (url: string, fetchImpl: typeof fetch) => {
-    try {
-      const res = await fetchImpl(url, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ query: "{_meta{hasIndexingErrors block{timestamp}}}" }),
-        cache: "no-store",
-        signal: AbortSignal.timeout(BACKUP_CHECK_TIMEOUT_MS),
-      });
-      const meta = (await res.json())?.data?._meta;
-      return (
-        res.ok &&
-        meta?.hasIndexingErrors === false &&
-        typeof meta.block?.timestamp === "number" &&
-        now() / 1000 - meta.block.timestamp <= BACKUP_MAX_LAG_SECONDS
-      );
-    } catch {
-      return false;
-    }
-  };
-
-  return (url, fetchImpl) => {
-    const last = checked.get(url);
-    if (last && now() - last.at < BACKUP_CHECK_TTL_MS) return last.usable;
-    const usable = ask(url, fetchImpl);
-    checked.set(url, { at: now(), usable });
-    return usable;
-  };
-}
-
-const defaultBackupCheck = createBackupCheck();
+const askStudioBackup = createBackupClient();
 
 type Options = {
   apiKey?: string;
   fetchImpl?: typeof fetch;
   limiter?: RateLimiter;
-  backupCheck?: BackupCheck;
+  askBackup?: AskBackup;
 };
 
 type GraphBody = { data?: unknown; errors?: { message?: unknown }[] };
@@ -67,47 +22,23 @@ type GraphBody = { data?: unknown; errors?: { message?: unknown }[] };
 const GATEWAY_FAILURE =
   /^(bad indexers|no indexers|no allocations|subgraph not found|internal error|auth error|payment required)/i;
 
-/**
- * Why the gateway could not serve the query, or null when it did its job. A mistake in the query is
- * not a gateway failure: every indexer refuses it, and so would the backup. The gateway reports some
- * of those as "bad indexers: {…: BadResponse(unattestable response: …)}".
- */
+// Mistakes in the query that the gateway reports as "bad indexers", because every indexer refuses
+// them. The backup would refuse them too.
+const QUERY_MISTAKE = /argument must be|has no field|no value provided|invalid value provided/i;
+
+/** Why the gateway could not serve the query, or null when it did its job. */
 function gatewayFailure(status: number, body: GraphBody | null): string | null {
   if (status >= 500 || status === 429 || status === 401 || status === 402) return `HTTP ${status}`;
   if (!body || body.data) return null;
   const message = body.errors?.[0]?.message;
   if (typeof message !== "string" || !GATEWAY_FAILURE.test(message)) return null;
-  return message.includes("unattestable response") ? null : message;
+  return QUERY_MISTAKE.test(message) ? null : message;
 }
 
 function parseBody(text: string): GraphBody | null {
   try {
     const parsed: unknown = JSON.parse(text);
     return parsed && typeof parsed === "object" ? (parsed as GraphBody) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** The backup's answer, or null when there is no backup, it is behind, or it fails too. */
-async function askBackup(
-  url: string,
-  body: string,
-  fetchImpl: typeof fetch,
-  backupCheck: BackupCheck,
-): Promise<Response | null> {
-  if (!(await backupCheck(url, fetchImpl))) return null;
-  try {
-    // Never the gateway's headers: the key belongs to the gateway only.
-    const res = await fetchImpl(url, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body,
-      cache: "no-store",
-      signal: AbortSignal.timeout(BACKUP_TIMEOUT_MS),
-    });
-    const text = await res.text();
-    return res.ok && parseBody(text)?.data ? jsonResponse(text, 200) : null;
   } catch {
     return null;
   }
@@ -127,7 +58,7 @@ export async function proxySubgraph(
     apiKey = process.env.GRAPH_API_KEY,
     fetchImpl = fetch,
     limiter = defaultLimiter,
-    backupCheck = defaultBackupCheck,
+    askBackup = askStudioBackup,
   }: Options = {},
 ): Promise<Response> {
   if (request.method !== "POST") return jsonResponse({ error: "method not allowed" }, 405);
@@ -177,7 +108,7 @@ export async function proxySubgraph(
       },
       body,
       cache: "no-store",
-      signal: AbortSignal.timeout(backup ? GATEWAY_WITH_BACKUP_TIMEOUT_MS : GATEWAY_TIMEOUT_MS),
+      signal: AbortSignal.timeout(15_000),
     });
     const text = await res.text();
     const json = parseBody(text);
@@ -192,10 +123,15 @@ export async function proxySubgraph(
   }
 
   if (!failure || !backup) return response;
-  const fromBackup = await askBackup(backup, body, fetchImpl, backupCheck);
+  const fromBackup = await askBackup(backup, body, fetchImpl);
+  // Upstream text, so no key and no line breaks that could pass for another log line.
+  const reason = failure
+    .split(apiKey)
+    .join("[redacted]")
+    .replace(/[^\x20-\x7e]+/g, " ");
   console.warn(
-    `Subgraph ${target}: gateway failed (${failure.split(apiKey).join("[redacted]").slice(0, 200)}), ` +
+    `Subgraph ${target}: gateway failed (${reason.slice(0, 200)}), ` +
       (fromBackup ? "answered by the backup" : "backup not usable"),
   );
-  return fromBackup ?? response;
+  return fromBackup ? jsonResponse(fromBackup, 200) : response;
 }

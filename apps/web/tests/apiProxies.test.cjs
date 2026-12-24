@@ -26,7 +26,9 @@ function load(file) {
   return mod.exports;
 }
 
-const { proxySubgraph, createBackupCheck } = load("lib/server/subgraphProxy");
+const { proxySubgraph } = load("lib/server/subgraphProxy");
+const { createBackupClient } = load("lib/server/subgraphBackup");
+const { BACKUP_SUBGRAPHS } = load("lib/subgraphTargets");
 const { proxyRpc, RPC_MAX_LOG_RANGE } = load("lib/server/rpcProxy");
 const { createRateLimiter } = load("lib/server/rateLimit");
 
@@ -140,11 +142,19 @@ const NO_INDEXER = {
     { message: "bad indexers: {0x0a015d9e17d3978164486473a2ddbb654418db07: BadResponse(400)}" },
   ],
 };
-const nowSeconds = () => Math.floor(Date.now() / 1000);
 
 // `gateway` answers the gateway call; the backup is `lag` seconds behind the chain.
-function withBackup({ gateway, backup, lag = 20, hasIndexingErrors = false, clock }) {
+const BUILD = BACKUP_SUBGRAPHS["exchange-mainnet"].deployment;
+function withBackup({ gateway, backup, check, clock = Date.now, ...state }) {
+  const { lag = 20, answerLag = lag, hasIndexingErrors = false, deployment = BUILD } = state;
   const seen = { gateway: 0, check: 0, backup: 0, calls: [] };
+  const studio = (value, behind) =>
+    new Response(JSON.stringify(value), {
+      headers: {
+        "graph-indexed": JSON.stringify({ timestamp: Math.floor(clock() / 1000) - behind }),
+        "x-upstream-secret": "leak",
+      },
+    });
   const fetchImpl = async (url, init) => {
     seen.calls.push({ url: String(url), init });
     if (String(url).startsWith("https://gateway.thegraph.com/")) {
@@ -154,19 +164,20 @@ function withBackup({ gateway, backup, lag = 20, hasIndexingErrors = false, cloc
     assert.match(String(url), /^https:\/\/api\.studio\.thegraph\.com\/query\/1760635\//);
     if (init.body.includes("_meta")) {
       seen.check += 1;
-      const block = { timestamp: nowSeconds() - lag };
-      return json({ data: { _meta: { hasIndexingErrors, block } } });
+      if (check) check(seen.check);
+      return studio({ data: { _meta: { deployment, hasIndexingErrors } } }, lag);
     }
     seen.backup += 1;
-    return backup ? backup() : json({ data: { pools: [{ id: "0xbackup" }] } });
+    return backup ? backup() : studio({ data: { pools: [{ id: "0xbackup" }] } }, answerLag);
   };
   const options = {
     apiKey: GRAPH_KEY,
     fetchImpl,
     limiter: roomy(),
-    backupCheck: createBackupCheck(clock),
+    askBackup: createBackupClient(clock),
   };
-  const ask = (target = "exchange-mainnet") => proxySubgraph(target, post(QUERY), options);
+  const ask = (target = "exchange-mainnet", query = QUERY) =>
+    proxySubgraph(target, post(query), options);
   return { seen, ask };
 }
 
@@ -184,6 +195,12 @@ const quiet = async (run) => {
 test("subgraph backup: answers when the gateway fails, and never gets the key", async () => {
   const failures = {
     "bad indexers": () => json(NO_INDEXER),
+    "indexer database error": () =>
+      json({
+        errors: [
+          { message: "bad indexers: {0x0a: BadResponse(unattestable response: Store error: x)}" },
+        ],
+      }),
     "HTTP 500": () => json({ error: "x" }, 500),
     "HTML 502": () => new Response("<html>", { status: 502 }),
     "HTTP 429": () => json({ error: "slow down" }, 429),
@@ -233,8 +250,8 @@ test("subgraph backup: not asked when the gateway answered or the query is at fa
   }
 });
 
-test("subgraph backup: skipped when it is behind the chain or has indexing errors", async () => {
-  for (const state of [{ lag: 31 * 60 }, { hasIndexingErrors: true }]) {
+test("subgraph backup: skipped when it is behind, has indexing errors or runs another build", async () => {
+  for (const state of [{ lag: 121 }, { hasIndexingErrors: true }, { deployment: "QmOther" }]) {
     await quiet(async () => {
       const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER), ...state });
       const res = await ask();
@@ -263,15 +280,72 @@ test("subgraph backup: when it fails too, the gateway's own error goes back", as
   }
 });
 
-test("subgraph backup: its state is checked once a minute, not per query", async () => {
+test("subgraph backup: identical queries share one request for 30 seconds", async () => {
   await quiet(async () => {
     let now = Date.now();
     const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER), clock: () => now });
-    await Promise.all([ask(), ask(), ask()]);
+    const [first, second] = await Promise.all([ask(), ask()]);
+    assert.deepEqual(await first.json(), await second.json());
+    assert.deepEqual([seen.check, seen.backup], [1, 1]);
+    await ask("exchange-mainnet", { query: "{ tokens { id } }" });
+    assert.deepEqual([seen.check, seen.backup], [1, 2]);
+    now += 31_000;
+    await ask();
     assert.deepEqual([seen.check, seen.backup], [1, 3]);
-    now += 61_000;
+    now += 5 * 60_000;
     await ask();
     assert.deepEqual([seen.check, seen.backup], [2, 4]);
+  });
+});
+
+test("subgraph backup: an answer that has fallen behind since the check is not used", async () => {
+  const cases = {
+    behind: { answerLag: 121 },
+    "no block time": { backup: () => json({ data: { pools: [] } }) },
+  };
+  for (const [name, state] of Object.entries(cases)) {
+    await quiet(async () => {
+      const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER), ...state });
+      assert.deepEqual(await (await ask()).json(), NO_INDEXER, name);
+      assert.equal(seen.backup, 1, name);
+    });
+  }
+});
+
+test("subgraph backup: a check without an answer is repeated after seconds", async () => {
+  await quiet(async () => {
+    let now = Date.now();
+    const { seen, ask } = withBackup({
+      gateway: () => json(NO_INDEXER),
+      clock: () => now,
+      check: (n) => {
+        if (n === 1) throw new Error("timeout");
+      },
+    });
+    assert.deepEqual(await (await ask()).json(), NO_INDEXER);
+    now += 6_000;
+    assert.ok((await (await ask()).json()).data);
+    assert.equal(seen.check, 2);
+  });
+});
+
+test("subgraph backup: upstream text cannot add a line to the log", async () => {
+  await quiet(async (lines) => {
+    const message = "bad indexers: x\nSubgraph fake: all good\u2028\u001b[31m";
+    await withBackup({ gateway: () => json({ errors: [{ message }] }) }).ask();
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^[\x20-\x7e]+$/);
+  });
+});
+
+test("subgraph backup: one instance spends at most 20 different queries a minute", async () => {
+  await quiet(async () => {
+    const { seen, ask } = withBackup({ gateway: () => json(NO_INDEXER) });
+    for (let i = 0; i < 25; i += 1) {
+      const res = await ask("exchange-mainnet", { query: `{ pools(skip: ${i}) { id } }` });
+      assert.equal(Boolean((await res.json()).data), i < 20, `query ${i}`);
+    }
+    assert.equal(seen.backup, 20);
   });
 });
 
