@@ -1,7 +1,8 @@
+import { DEFAULT_SCRIPT_ID, Turnstile, TurnstileInstance } from "@marsidev/react-turnstile";
 import { CheckboxButton } from "@repo/ui/checkbox";
 import { Form, Formik, FormikHelpers } from "formik";
 import { useTranslations } from "next-intl";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useMediaQuery } from "react-responsive";
 import * as Yup from "yup";
 
@@ -48,11 +49,14 @@ interface Values {
 const FeedbackSchema = Yup.object().shape({
   email: Yup.string(),
   description: Yup.string()
+    .trim()
     .required("This field is required")
     .min(3, "Must be at least 3 characters")
     .max(20000, "Max number of characters 20000"),
   tags: Yup.array().of(Yup.string()),
 });
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 
 function SuccessFeedback() {
   const t = useTranslations("Feedback");
@@ -101,6 +105,24 @@ export default function FeedbackDialog() {
     clearDraft,
   } = useFeedbackDialogStore();
   const [isSubmitted, setIsSubmitted] = useState(false);
+
+  const turnstileRef = useRef<TurnstileInstance>(null);
+  const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
+  const [isTurnstileFailed, setIsTurnstileFailed] = useState(false);
+  const handleTurnstileError = useCallback(() => {
+    setTurnstileToken(null);
+    setIsTurnstileFailed(true);
+  }, []);
+  const turnstileScriptOptions = useMemo(
+    () => ({
+      onError: () => {
+        document.getElementById(DEFAULT_SCRIPT_ID)?.remove();
+        handleTurnstileError();
+      },
+    }),
+    [handleTurnstileError],
+  );
+  const isVerificationPending = Boolean(TURNSTILE_SITE_KEY) && !turnstileToken;
 
   const handleClose = useCallback(() => {
     setIsOpen(false);
@@ -166,6 +188,10 @@ export default function FeedbackDialog() {
                 values: Values,
                 { setSubmitting, resetForm }: FormikHelpers<Values>,
               ) => {
+                if (TURNSTILE_SITE_KEY && !turnstileToken) {
+                  setSubmitting(false);
+                  return;
+                }
                 setSubmitting(true);
                 try {
                   const data = await fetch("https://api.dex223.io/v1/core/api/feedback", {
@@ -174,6 +200,9 @@ export default function FeedbackDialog() {
                       message: values.description,
                       contact: values.email,
                       categories: values.tags,
+                      ...(TURNSTILE_SITE_KEY && turnstileToken
+                        ? { turnstile_token: turnstileToken }
+                        : {}),
                     }),
                     headers: {
                       Accept: "application/json",
@@ -194,6 +223,10 @@ export default function FeedbackDialog() {
                   addToast(t("something_went_wrong"), "error");
                 } finally {
                   setSubmitting(false);
+                  if (TURNSTILE_SITE_KEY) {
+                    setTurnstileToken(null);
+                    turnstileRef.current?.reset();
+                  }
                 }
               }}
             >
@@ -275,8 +308,35 @@ export default function FeedbackDialog() {
                         );
                       })}
                     </div>
+                    {TURNSTILE_SITE_KEY && (
+                      <div className="mb-5">
+                        <Turnstile
+                          ref={turnstileRef}
+                          siteKey={TURNSTILE_SITE_KEY}
+                          options={{ action: "feedback", theme: "dark", size: "flexible" }}
+                          scriptOptions={turnstileScriptOptions}
+                          onWidgetLoad={() => setTurnstileToken(null)}
+                          onSuccess={(token) => {
+                            setTurnstileToken(token);
+                            setIsTurnstileFailed(false);
+                          }}
+                          onExpire={() => setTurnstileToken(null)}
+                          onTimeout={() => setTurnstileToken(null)}
+                          onError={handleTurnstileError}
+                        />
+                        {isTurnstileFailed && (
+                          <p className="text-12 text-red-light mt-1 break-words">
+                            {t("verification_failed")}
+                          </p>
+                        )}
+                      </div>
+                    )}
                     <Button
-                      disabled={Boolean(errors.description && touched.description) || isSubmitting}
+                      disabled={
+                        Boolean(errors.description && touched.description) ||
+                        isSubmitting ||
+                        isVerificationPending
+                      }
                       fullWidth
                       onClick={submitForm}
                     >

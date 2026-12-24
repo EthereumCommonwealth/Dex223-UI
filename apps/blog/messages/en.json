@@ -399,6 +399,7 @@
     "validation_max_characters": "Max number of characters is 20000",
     "sent_successfully": "Feedback sent successfully",
     "something_went_wrong": "Something went wrong, try again later",
+    "verification_failed": "Verification failed. Please refresh the page or disable your ad blocker, then try again.",
     "thank_you_for_the_feedback": "Thank you for your feedback! We'll be in touch soon. Feel free to reach us via <telegram>Telegram</telegram> or <discord>Discord</discord>."
   },
   "Post": {

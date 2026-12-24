@@ -462,6 +462,7 @@
     "validation_max_characters": "El máximo es de 20000 caracteres",
     "sent_successfully": "Comentarios enviados correctamente",
     "something_went_wrong": "Algo salió mal, inténtalo más tarde",
+    "verification_failed": "La verificación falló. Actualiza la página o desactiva tu bloqueador de anuncios e inténtalo de nuevo.",
     "thank_you_for_the_feedback": "¡Gracias por tus comentarios! Nos pondremos en contacto pronto. Puedes escribirnos por <telegram>Telegram</telegram> o <discord>Discord</discord>."
   },
   "Converter": {
