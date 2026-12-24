@@ -40,8 +40,7 @@
     "send": "보내기",
     "revenue": "수익",
     "governance": "거버넌스",
-    "rewards": "보상",
-    "multisig": "멀티시그"
+    "rewards": "보상"
   },
   "Swap": {
     "high_price_impact_warning": "가격 영향이 높습니다({impact}%). 현재 시장 가격보다 눈에 띄게 적은 금액을 받게 됩니다.",
@@ -2055,10 +2054,6 @@
     "governance": {
       "title": "DEX223 거버넌스",
       "description": "DEX223 거버넌스와 온체인 수수료 투표가 작동하는 방식, 그리고 다음 단계의 범위."
-    },
-    "multisig": {
-      "title": "멀티시그",
-      "description": "멀티시그 거래를 제안, 승인, 실행하세요."
     },
     "send": {
       "title": "안전 전송",
