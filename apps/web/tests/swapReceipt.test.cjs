@@ -59,6 +59,32 @@ const receipts = load(`${swapRoot}lib/readSwapReceipt.ts`);
 const { SwapStatus, SwapError, useSwapStatusStore } = load(
   `${swapRoot}stores/useSwapStatusStore.tsx`,
 );
+const { POOL_ABI } = load("config/abis/pool.ts");
+const { settledSwapOutput } = load(`${swapRoot}lib/settledSwapOutput.ts`, {
+  "@/config/abis/pool": { POOL_ABI },
+});
+// The pool's Swap event, as in Sepolia transaction 0x34a711bb…949bed.
+function swapLog(amount0, amount1) {
+  const topics = viem.encodeEventTopics({
+    abi: POOL_ABI,
+    eventName: "Swap",
+    args: { sender: account, recipient: account },
+  });
+  const data = viem.encodeAbiParameters(
+    viem.parseAbiParameters("int256, int256, uint160, uint128, int24"),
+    [amount0, amount1, 2505661691881027974652355369904n, 316227661510398943859681n, 69082],
+  );
+  return { address: account, topics, data };
+}
+const transferLog = {
+  address: account,
+  topics: viem.encodeEventTopics({
+    abi: viem.erc20Abi,
+    eventName: "Transfer",
+    args: { from: account, to: account },
+  }),
+  data: viem.encodeAbiParameters([{ type: "uint256" }], [5n]),
+};
 const success = { status: "success", gasUsed: 50000n };
 const reverted = { status: "reverted", gasUsed: 50000n };
 const reject = async () => {
@@ -165,7 +191,13 @@ function harness({
       },
     },
     address: account,
-    trade: {},
+    trade: { outputAmount: { toSignificant: () => "0.989706" } },
+    settledSwapOutput,
+    CurrencyAmount: {
+      fromRawAmount: (_token, raw) => ({
+        toSignificant: () => viem.formatUnits(BigInt(raw), 18),
+      }),
+    },
     chainId: 1,
     swapParams: { abi, address: account, functionName: "swap" },
     output: "2",
@@ -241,6 +273,38 @@ for (const [receipt, expected, errorType] of [
     assert.equal(h.state().isReceiptUnavailable, false);
   });
 }
+
+test("the settled output is what the pool paid out, on either side of the pair", () => {
+  const paid = 989902653919999433n;
+  assert.equal(settledSwapOutput([transferLog, swapLog(-paid, 1000n)]), paid);
+  assert.equal(settledSwapOutput([swapLog(1000n, -paid), transferLog]), paid);
+  assert.equal(settledSwapOutput([transferLog]), null);
+  assert.equal(settledSwapOutput([swapLog(-1n, 2n), swapLog(-3n, 4n)]), null);
+  assert.equal(settledSwapOutput(undefined), null);
+});
+
+test("a confirmed swap keeps the settled amount until the swap is reset", async () => {
+  const h = harness({
+    receipt: { ...success, logs: [swapLog(-989902653919999433n, 1000n)] },
+  });
+  await h.run();
+  assert.equal(h.state().receivedAmount, "0.989902653919999433");
+  h.state().setStatus(SwapStatus.INITIAL);
+  assert.equal(h.state().receivedAmount, undefined);
+});
+
+test("without a readable Swap event the amount quoted at submission is kept", async () => {
+  const h = harness({ receipt: { ...success, logs: [transferLog] } });
+  await h.run();
+  assert.equal(h.state().status, SwapStatus.SUCCESS);
+  assert.equal(h.state().receivedAmount, "0.989706");
+});
+
+test("a failed swap has no received amount", async () => {
+  const h = harness({ receipt: reverted });
+  await h.run();
+  assert.equal(h.state().receivedAmount, undefined);
+});
 
 test("missing approval receipt stops before swap without offering retry", async (t) => {
   t.mock.method(console, "error", () => {});

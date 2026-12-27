@@ -12,6 +12,7 @@ import { useAccount, usePublicClient, useWalletClient } from "wagmi";
 
 import { useTrade } from "@/app/[locale]/swap/hooks/useTrade";
 import { readSwapReceipt, swapOutcomeFromReceipt } from "@/app/[locale]/swap/lib/readSwapReceipt";
+import { settledSwapOutput } from "@/app/[locale]/swap/lib/settledSwapOutput";
 import { useSwapAmountsStore } from "@/app/[locale]/swap/stores/useSwapAmountsStore";
 import {
   useSwapGasLimitStore,
@@ -364,6 +365,7 @@ export default function useSwap() {
     setApproveHash,
     setErrorType,
     setIsReceiptUnavailable,
+    setReceivedAmount,
   } = useSwapStatusStore();
 
   // A confirmed swap moves the pool's price and liquidity; mark cached pools stale so the next
@@ -494,6 +496,15 @@ export default function useSwap() {
           setIsReceiptUnavailable(true);
         } else if (outcome === "success") {
           updateAllowance();
+          // Before SUCCESS, which refreshes the pools and with them the quote.
+          if (!isConversion && trade) {
+            const settled = settledSwapOutput(receipt?.logs);
+            const received =
+              settled === null
+                ? trade.outputAmount
+                : CurrencyAmount.fromRawAmount(tokenB, settled.toString());
+            setReceivedAmount(received.toSignificant());
+          }
           setSwapStatus(SwapStatus.SUCCESS);
         } else {
           setSwapStatus(SwapStatus.ERROR);
@@ -633,6 +644,7 @@ export default function useSwap() {
       updateAllowance,
       setErrorType,
       setIsReceiptUnavailable,
+      setReceivedAmount,
     ],
   );
 

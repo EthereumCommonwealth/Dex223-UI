@@ -24,7 +24,10 @@ interface SwapStatusStore {
   swapHash: Address | undefined;
   errorType: SwapError;
   isReceiptUnavailable: boolean;
+  // What the confirmed swap paid out. The live quote moves on once the swap settles.
+  receivedAmount: string | undefined;
 
+  setReceivedAmount: (amount: string | undefined) => void;
   setIsReceiptUnavailable: (unavailable: boolean) => void;
   setStatus: (status: SwapStatus) => void;
   setErrorType: (errorType: SwapError) => void;
@@ -38,12 +41,20 @@ export const useSwapStatusStore = create<SwapStatusStore>((set, get) => ({
   swapHash: undefined,
   errorType: SwapError.UNKNOWN,
   isReceiptUnavailable: false,
+  receivedAmount: undefined,
 
+  setReceivedAmount: (receivedAmount) => set({ receivedAmount }),
   setIsReceiptUnavailable: (isReceiptUnavailable) => set({ isReceiptUnavailable }),
 
   setStatus: (status) => {
     if (status === SwapStatus.INITIAL) {
-      set({ status, swapHash: undefined, approveHash: undefined, isReceiptUnavailable: false });
+      set({
+        status,
+        swapHash: undefined,
+        approveHash: undefined,
+        isReceiptUnavailable: false,
+        receivedAmount: undefined,
+      });
     }
 
     set({ status });

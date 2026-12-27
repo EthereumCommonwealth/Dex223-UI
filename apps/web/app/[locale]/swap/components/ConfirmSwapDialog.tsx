@@ -553,6 +553,7 @@ export default function ConfirmSwapDialog({ trade }: { trade: Trade<any, any, an
     status: swapStatus,
     setStatus: setSwapStatus,
     isReceiptUnavailable,
+    receivedAmount,
   } = useSwapStatusStore();
 
   const { estimatedGas, customGasLimit } = useSwapGasLimitStore();
@@ -813,7 +814,7 @@ export default function ConfirmSwapDialog({ trade }: { trade: Trade<any, any, an
                   height={24}
                 />
                 <span>
-                  {output} {tokenB?.symbol}
+                  {(isSuccessSwap && receivedAmount) || output} {tokenB?.symbol}
                 </span>
               </div>
             </div>
