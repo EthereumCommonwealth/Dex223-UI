@@ -76,7 +76,8 @@ export default function SwapTracker() {
   const pathname = usePathname();
 
   const { snapshot, startedAt, hide } = useSwapTrackerStore();
-  const { status, swapHash, approveHash, setStatus, isReceiptUnavailable } = useSwapStatusStore();
+  const { status, swapHash, approveHash, setStatus, isReceiptUnavailable, receivedAmount } =
+    useSwapStatusStore();
   const { setIsOpen: setConfirmOpen } = useConfirmSwapDialogStore();
   const [finishedIn, setFinishedIn] = useState<number | null>(null);
 
@@ -136,7 +137,7 @@ export default function SwapTracker() {
             {t("tracker_swapped", {
               amountIn: snapshot.amountIn,
               symbolA: snapshot.symbolA,
-              amountOut: snapshot.amountOut,
+              amountOut: receivedAmount ?? snapshot.amountOut,
               symbolB: snapshot.symbolB,
             })}
           </span>
