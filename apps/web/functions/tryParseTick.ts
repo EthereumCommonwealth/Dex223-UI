@@ -27,8 +27,8 @@ function tryParsePrice(baseToken?: Token, quoteToken?: Token, value?: string) {
   return new Price(
     baseToken,
     quoteToken,
-    BigInt(10 ** decimals) * BigInt(10 ** baseToken.decimals),
-    withoutDecimals * BigInt(10 ** quoteToken.decimals),
+    10n ** BigInt(decimals) * 10n ** BigInt(baseToken.decimals),
+    withoutDecimals * 10n ** BigInt(quoteToken.decimals),
   );
 }
 
@@ -77,12 +77,20 @@ export function getTickToPrice(
 }
 
 function truncateValue(value: string, decimals: number): string {
-  const parts = value.split(/[.,]/);
-  const symbol = value.includes(".") ? "." : ",";
-  if (parts.length > 1 && parts[1].length > decimals) {
-    return parts[0] + symbol + parts[1].slice(0, decimals);
+  const normalized = value.replace(",", ".");
+  const parts = normalized.split(".");
+  if (parts.length > 2) {
+    return normalized;
   }
-  return value;
+  if (parts.length === 2) {
+    if (decimals <= 0) {
+      return parts[0] || "0";
+    }
+    if (parts[1].length > decimals) {
+      return `${parts[0]}.${parts[1].slice(0, decimals)}`;
+    }
+  }
+  return normalized;
 }
 
 /**
