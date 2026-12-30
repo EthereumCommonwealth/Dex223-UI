@@ -56,6 +56,9 @@ function callback(file, name, dependencies) {
   );
 }
 const receipts = load(`${swapRoot}lib/readSwapReceipt.ts`);
+const { safeParseUnits } = load("functions/safeParseUnits.ts");
+const { Standard, getTokenAddressForStandard } = load("sdk_bi/standard.ts");
+const { TOKEN_CONVERTER_ABI } = load("config/abis/tokenConverter.ts");
 const { SwapStatus, SwapError, useSwapStatusStore } = load(
   `${swapRoot}stores/useSwapStatusStore.tsx`,
 );
@@ -64,6 +67,75 @@ const reverted = { status: "reverted", gasUsed: 50000n };
 const reject = async () => {
   throw new Error("RPC unavailable");
 };
+
+test("swap amounts truncate excess decimals instead of rounding the input up", () => {
+  assert.equal(safeParseUnits("1.1234567", 6), 1123456n);
+  assert.equal(safeParseUnits("0.9999999", 6), 999999n);
+  assert.equal(safeParseUnits("100.0000009", 6), 100000000n);
+  assert.equal(safeParseUnits("42.99", 0), 42n);
+});
+
+test("swap amounts accept decimal and comma input without throwing on partial input", () => {
+  assert.equal(safeParseUnits("1", 18), 10n ** 18n);
+  assert.equal(safeParseUnits("0.5", 18), 5n * 10n ** 17n);
+  assert.equal(safeParseUnits(".25", 6), 250000n);
+  assert.equal(safeParseUnits("1,5", 6), 1500000n);
+  for (const bad of [undefined, "", " ", ".", ",", "1..2", "-1", "1e-7", "abc", "1."]) {
+    assert.equal(safeParseUnits(bad, 18), 0n, `expected 0n for ${JSON.stringify(bad)}`);
+  }
+});
+
+test("direct and wrapped conversions encode the same token address and truncated amount", () => {
+  const chainId = 11155111;
+  const converter = `0x${"3".repeat(40)}`;
+  const token = {
+    address0: `0x${"4".repeat(40)}`,
+    address1: `0x${"5".repeat(40)}`,
+    decimals: 6,
+    equals: (other) => other === token,
+  };
+  token.wrapped = token;
+  const convert = (tokenAStandard, typedValue) =>
+    callback(`${swapRoot}hooks/useSwap.tsx`, "swapParams", {
+      tokenA: token,
+      tokenB: token,
+      tokenAStandard,
+      tokenBStandard: tokenAStandard === Standard.ERC20 ? Standard.ERC223 : Standard.ERC20,
+      chainId,
+      DEX_SUPPORTED_CHAINS: [chainId],
+      typedValue,
+      address: account,
+      TickMath: { MAX_SQRT_RATIO: 10n },
+      ONE: 1n,
+      trade: null,
+      FeeAmount: { MEDIUM: 3000 },
+      deadline: 2000000000n,
+      minimumAmountOut: 0n,
+      Standard,
+      safeParseUnits,
+      getTokenAddressForStandard,
+      CONVERTER_ADDRESS: { [chainId]: converter },
+      ERC223_ABI: [],
+      TOKEN_CONVERTER_ABI,
+      encodeFunctionData: viem.encodeFunctionData,
+    })();
+
+  const direct = convert(Standard.ERC20, "1.1234567");
+  assert.equal(direct.address, converter);
+  assert.equal(direct.functionName, "convertERC20");
+  assert.deepEqual(direct.args, [token.address0, 1123456n]);
+  assert.deepEqual(convert(Standard.ERC20, ".").args, [token.address0, 0n]);
+  assert.deepEqual(convert(Standard.ERC20, "1,5").args, [token.address0, 1500000n]);
+
+  const wrapped = convert(Standard.ERC223, "1.1234567");
+  assert.equal(wrapped.address, token.address1);
+  assert.equal(wrapped.functionName, "transfer");
+  assert.equal(wrapped.args[0], converter);
+  assert.equal(wrapped.args[1], 1123456n);
+  const decoded = viem.decodeFunctionData({ abi: TOKEN_CONVERTER_ABI, data: wrapped.args[2] });
+  assert.equal(decoded.functionName, "convertERC20");
+  assert.deepEqual(decoded.args, direct.args);
+});
 
 test("receipt outcomes distinguish pending, success, revert, and out of gas", () => {
   assert.equal(receipts.swapOutcomeFromReceipt(null, 100000n), "pending");
@@ -191,7 +263,7 @@ function harness({
     addRecentTransaction: (transaction) => recent.push(transaction),
     stringifyObject: (value) => value,
     getAbiItem: viem.getAbiItem,
-    parseUnits: viem.parseUnits,
+    safeParseUnits,
     RecentTransactionTitleTemplate: { SWAP: "swap", CONVERT: "convert" },
     isConversion: false,
     typedValue: "1",
