@@ -6,7 +6,6 @@ import {
   ContractFunctionExecutionError,
   formatEther,
   formatGwei,
-  parseGwei,
   TransactionExecutionError,
   UserRejectedRequestError,
 } from "viem";
@@ -19,7 +18,9 @@ import RecentTransaction from "@/components/common/RecentTransaction";
 import { useTransactionSpeedUpDialogStore } from "@/components/dialogs/stores/useTransactionSpeedUpDialogStore";
 import EIP1559Fields from "@/components/gas-settings/EIP1559Fields";
 import GasOptionRadioButton from "@/components/gas-settings/GasOptionRadioButton";
-import useRepriceGasValidation from "@/components/gas-settings/hooks/useRepriceGasValidation";
+import useRepriceGasValidation, {
+  safeParseGwei,
+} from "@/components/gas-settings/hooks/useRepriceGasValidation";
 import LegacyField from "@/components/gas-settings/LegacyField";
 import { baseFeeMultipliers, SCALING_FACTOR } from "@/config/constants/baseFeeMultipliers";
 import { add10PercentsToBigInt } from "@/functions/addPercentsToBigInt";
@@ -164,16 +165,18 @@ export default function TransactionSpeedUpDialog() {
               };
               break;
 
-            case SpeedUpOption.CUSTOM:
-              if (!values.gasPrice) {
+            case SpeedUpOption.CUSTOM: {
+              const parsedGasPrice = safeParseGwei(values.gasPrice);
+              if (parsedGasPrice === undefined || parsedGasPrice < minimumAllowedGasPrice) {
                 return;
               }
 
               gasPriceFormatted = {
-                gasPrice: parseGwei(values.gasPrice),
+                gasPrice: parsedGasPrice,
               };
 
               break;
+            }
           }
           break;
         case GasFeeModel.EIP1559:
@@ -213,17 +216,25 @@ export default function TransactionSpeedUpDialog() {
               };
               break;
 
-            case SpeedUpOption.CUSTOM:
-              if (!values.maxFeePerGas || !values.maxPriorityFeePerGas) {
+            case SpeedUpOption.CUSTOM: {
+              const parsedMaxFeePerGas = safeParseGwei(values.maxFeePerGas);
+              const parsedMaxPriorityFeePerGas = safeParseGwei(values.maxPriorityFeePerGas);
+              if (
+                parsedMaxFeePerGas === undefined ||
+                parsedMaxPriorityFeePerGas === undefined ||
+                parsedMaxFeePerGas < minimumAllowedMaxFeePerGas ||
+                parsedMaxPriorityFeePerGas < minimumAllowedMaxPriorityFeePerGas
+              ) {
                 return;
               }
 
               gasPriceFormatted = {
-                maxPriorityFeePerGas: parseGwei(values.maxPriorityFeePerGas),
-                maxFeePerGas: parseGwei(values.maxFeePerGas),
+                maxPriorityFeePerGas: parsedMaxPriorityFeePerGas,
+                maxFeePerGas: parsedMaxFeePerGas,
               };
 
               break;
+            }
           }
           break;
       }
@@ -311,11 +322,11 @@ export default function TransactionSpeedUpDialog() {
           return BigInt(0);
         case SpeedUpOption.CUSTOM:
           if (transaction?.gas.model === GasFeeModel.LEGACY) {
-            return parseGwei(values.gasPrice);
+            return safeParseGwei(values.gasPrice) ?? BigInt(0);
           }
 
           if (transaction?.gas.model === GasFeeModel.EIP1559) {
-            return parseGwei(values.maxFeePerGas);
+            return safeParseGwei(values.maxFeePerGas) ?? BigInt(0);
           }
           return BigInt(0);
         case SpeedUpOption.CHEAP:
@@ -403,15 +414,12 @@ export default function TransactionSpeedUpDialog() {
                                 setMaxPriorityFeePerGasValue={(value) =>
                                   setFieldValue("maxPriorityFeePerGas", value)
                                 }
-                                currentMaxFeePerGas={
-                                  (BigInt(transaction?.gas.maxFeePerGas || 0) * BigInt(110)) /
-                                  SCALING_FACTOR
-                                }
-                                currentMaxPriorityFeePerGas={
-                                  (BigInt(transaction?.gas.maxPriorityFeePerGas || 0) *
-                                    BigInt(110)) /
-                                  SCALING_FACTOR
-                                }
+                                currentMaxFeePerGas={add10PercentsToBigInt(
+                                  transaction?.gas.maxFeePerGas || BigInt(0),
+                                )}
+                                currentMaxPriorityFeePerGas={add10PercentsToBigInt(
+                                  transaction?.gas.maxPriorityFeePerGas || BigInt(0),
+                                )}
                                 handleChange={handleChange}
                                 handleBlur={handleBlur}
                                 maxFeePerGasError={maxFeePerGasError}
@@ -469,7 +477,7 @@ export default function TransactionSpeedUpDialog() {
                     isLoading ||
                     transaction.status !== RecentTransactionStatus.PENDING ||
                     (values.speedUpOption === SpeedUpOption.CUSTOM &&
-                      (!!maxFeePerGasError || !!maxPriorityFeePerGasError))
+                      (!!maxFeePerGasError || !!maxPriorityFeePerGasError || !!legacyGasPriceError))
                   }
                 >
                   Apply
@@ -481,7 +489,12 @@ export default function TransactionSpeedUpDialog() {
                 <Button
                   type="submit"
                   fullWidth
-                  disabled={isLoading || transaction.status !== RecentTransactionStatus.PENDING}
+                  disabled={
+                    isLoading ||
+                    transaction.status !== RecentTransactionStatus.PENDING ||
+                    (values.speedUpOption === SpeedUpOption.CUSTOM &&
+                      (!!maxFeePerGasError || !!maxPriorityFeePerGasError || !!legacyGasPriceError))
+                  }
                 >
                   Confirm cancellation
                 </Button>
