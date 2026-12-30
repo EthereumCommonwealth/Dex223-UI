@@ -56,6 +56,7 @@ function callback(file, name, dependencies) {
   );
 }
 const receipts = load(`${swapRoot}lib/readSwapReceipt.ts`);
+const { safeParseUnits } = load("functions/safeParseUnits.ts");
 const { SwapStatus, SwapError, useSwapStatusStore } = load(
   `${swapRoot}stores/useSwapStatusStore.tsx`,
 );
@@ -191,7 +192,7 @@ function harness({
     addRecentTransaction: (transaction) => recent.push(transaction),
     stringifyObject: (value) => value,
     getAbiItem: viem.getAbiItem,
-    parseUnits: viem.parseUnits,
+    safeParseUnits,
     RecentTransactionTitleTemplate: { SWAP: "swap", CONVERT: "convert" },
     isConversion: false,
     typedValue: "1",
